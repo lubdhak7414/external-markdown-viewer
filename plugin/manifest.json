@@ -1,0 +1,11 @@
+{
+  "id": "external-markdown-viewer",
+  "name": "External Markdown Viewer",
+  "author": "external-markdown-viewer",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "Open and edit Markdown files from anywhere on your system — even outside your vault.",
+  "isDesktopOnly": true,
+  "authorUrl": "https://github.com/anomalyco/external-markdown-viewer",
+  "fundingUrl": "https://github.com/anomalyco/external-markdown-viewer"
+}
