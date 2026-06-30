@@ -5,6 +5,7 @@ import fs from "fs";
 
 const CONFIRM_TIMEOUT_MS = 30000;
 
+// Secret/credential directories — blocked everywhere, including inside $HOME.
 const SENSITIVE_DOTFILE_PATTERNS = [
   /\/\.ssh\//i,
   /\/\.gnupg\//i,
@@ -12,6 +13,7 @@ const SENSITIVE_DOTFILE_PATTERNS = [
   /\/\.config\//i,
 ];
 
+// System locations — blocked only OUTSIDE the user's home directory.
 const SENSITIVE_SYSTEM_PATTERNS = [
   /^\/etc\//i,
   /^\/dev\//i,
@@ -26,23 +28,42 @@ const SENSITIVE_SYSTEM_PATTERNS = [
   /^[a-z]:\/program files( \(x86\))?\//i,
 ];
 
-function isPathSafe(filePath: string): boolean {
-  const normalized = filePath.replace(/\\/g, "/");
+// Returns the symlink-resolved real path if it is safe to open, or null if it
+// must be blocked. Callers MUST use the returned realpath for the subsequent
+// existence check and read, so the path that was validated is the same path
+// that gets opened (closes a check-vs-read symlink TOCTOU).
+function resolveSafePath(filePath: string, homeDir: string | null): string | null {
+  let resolvedPath: string;
+  try {
+    resolvedPath = fs.realpathSync(filePath);
+  } catch {
+    resolvedPath = filePath;
+  }
+  const normalized = resolvedPath.replace(/\\/g, "/");
   const extension = path.extname(normalized).toLowerCase();
   if (extension !== ".md" && extension !== ".markdown") {
-    return false;
+    return null;
   }
+  // Secret-directory patterns always apply, even within home.
   for (const pattern of SENSITIVE_DOTFILE_PATTERNS) {
     if (pattern.test(normalized)) {
-      return false;
+      return null;
     }
   }
-  for (const pattern of SENSITIVE_SYSTEM_PATTERNS) {
-    if (pattern.test(normalized)) {
-      return false;
+  const normalizedHome = homeDir
+    ? homeDir.replace(/\\/g, "/").replace(/\/+$/, "")
+    : null;
+  const underHome =
+    !!normalizedHome &&
+    (normalized === normalizedHome || normalized.startsWith(normalizedHome + "/"));
+  if (!underHome) {
+    for (const pattern of SENSITIVE_SYSTEM_PATTERNS) {
+      if (pattern.test(normalized)) {
+        return null;
+      }
     }
   }
-  return true;
+  return resolvedPath;
 }
 
 export function registerProtocolHandler(plugin: ExternalMarkdownViewer): void {
@@ -67,19 +88,33 @@ export function registerProtocolHandler(plugin: ExternalMarkdownViewer): void {
 
       const resolvedPath = path.resolve(decodedPath);
 
-      if (!isPathSafe(resolvedPath)) {
+      let homeDir: string | null = null;
+      try {
+        const os = await import("os");
+        homeDir = os.homedir();
+        try {
+          homeDir = fs.realpathSync(homeDir);
+        } catch {
+          // Keep the unresolved home dir if it can't be realpath'd.
+        }
+      } catch {
+        homeDir = null;
+      }
+
+      const safePath = resolveSafePath(resolvedPath, homeDir);
+      if (!safePath) {
         new Notice(`Access denied: ${resolvedPath}`);
         return;
       }
 
-      if (!fs.existsSync(resolvedPath)) {
-        new Notice(`File not found: ${resolvedPath}`);
+      if (!fs.existsSync(safePath)) {
+        new Notice(`File not found: ${safePath}`);
         return;
       }
 
       if (plugin.settings.confirmBeforeOpen) {
         const confirmed = await new Promise<boolean>((resolve) => {
-          const notice = new Notice(`Open external file: ${resolvedPath}`, 0);
+          const notice = new Notice(`Open external file: ${safePath}`, 0);
           const noticeEl = notice.noticeEl;
           const confirmBtn = noticeEl.createEl("button", {
             text: "Open",
@@ -102,7 +137,7 @@ export function registerProtocolHandler(plugin: ExternalMarkdownViewer): void {
           };
 
           const timeoutId = setTimeout(() => {
-            new Notice(`Open cancelled (no response): ${resolvedPath}`);
+            new Notice(`Open cancelled (no response): ${safePath}`);
             dismiss(false);
           }, CONFIRM_TIMEOUT_MS);
 
@@ -117,7 +152,7 @@ export function registerProtocolHandler(plugin: ExternalMarkdownViewer): void {
         if (!confirmed) return;
       }
 
-      await plugin.openExternalFile(resolvedPath);
+      await plugin.openExternalFile(safePath);
     } catch (e) {
       new Notice(`Error opening external file: ${e instanceof Error ? e.message : String(e)}`);
     }
