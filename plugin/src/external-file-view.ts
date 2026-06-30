@@ -269,6 +269,13 @@ export class ExternalFileView extends ItemView {
       editBtn.addEventListener("click", () => {
         this.toggleEditMode();
       });
+
+      const importBtn = actions.createEl("button", { text: "Import to Vault" });
+      importBtn.addEventListener("click", () => {
+        if (this.currentFilePath) {
+          this.plugin.importToVault(this.currentFilePath);
+        }
+      });
     }
   }
 
