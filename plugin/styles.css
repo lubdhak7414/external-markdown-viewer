@@ -1,0 +1,90 @@
+.external-markdown-viewer-view {
+  padding: 20px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.external-markdown-viewer-view .view-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.external-markdown-viewer-view .view-header .file-path {
+  font-size: var(--font-small);
+  color: var(--text-muted);
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.external-markdown-viewer-view .view-header .vault-badge {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--color-yellow);
+  color: var(--text-on-accent);
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.external-markdown-viewer-view .view-content {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.external-markdown-viewer-view .empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 12px;
+  color: var(--text-muted);
+}
+
+.external-markdown-viewer-view .empty-state h3 {
+  margin: 0;
+}
+
+.external-markdown-viewer-view .drop-zone {
+  border: 2px dashed var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 40px;
+  text-align: center;
+  margin: 20px;
+  cursor: pointer;
+  transition: border-color 0.2s, background-color 0.2s;
+}
+
+.external-markdown-viewer-view .drop-zone:hover {
+  border-color: var(--interactive-accent);
+  background: var(--background-primary-alt);
+}
+
+.external-markdown-viewer-directory-list {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+}
+
+.external-markdown-viewer-directory-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  margin-bottom: 4px;
+  font-size: var(--font-small);
+  word-break: break-all;
+}
+
+.external-markdown-viewer-directory-item .mod-warning {
+  flex-shrink: 0;
+  margin-left: 8px;
+}
