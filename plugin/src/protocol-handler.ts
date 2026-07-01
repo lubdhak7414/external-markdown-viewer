@@ -37,7 +37,17 @@ function resolveSafePath(filePath: string, homeDir: string | null): string | nul
   try {
     resolvedPath = fs.realpathSync(filePath);
   } catch {
-    resolvedPath = filePath;
+    // The file itself may not exist yet (or be a broken symlink). Fall back to
+    // resolving the parent directory so a symlinked directory still gets
+    // caught by the checks below, instead of silently using the unresolved
+    // path (which would break the TOCTOU-prevention invariant callers rely
+    // on). If even the parent can't be resolved, block.
+    try {
+      const resolvedDir = fs.realpathSync(path.dirname(filePath));
+      resolvedPath = path.join(resolvedDir, path.basename(filePath));
+    } catch {
+      return null;
+    }
   }
   const normalized = resolvedPath.replace(/\\/g, "/");
   const extension = path.extname(normalized).toLowerCase();
