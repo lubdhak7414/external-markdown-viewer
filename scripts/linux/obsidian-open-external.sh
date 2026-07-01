@@ -21,19 +21,18 @@ if [ -z "$FILE_PATH" ]; then
 fi
 
 if [ ! -f "$FILE_PATH" ]; then
-  echo "Error: File not found or inaccessible: $1" >&2
+  echo "Error: File not found or inaccessible: ${FILE_PATH:-$1}" >&2
   exit 1
 fi
 
 ENCODED_PATH=$(
-  { python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$FILE_PATH" || \
-    python -c "import urllib, sys; print(urllib.quote(sys.argv[1], safe=''))" "$FILE_PATH" || \
-    perl -MURI::Escape -e "print URI::Escape::uri_escape_utf8(\$ARGV[0]);" "$FILE_PATH" || \
-    printf '%s' "$FILE_PATH" | jq -sRr @uri || {
-      echo "Error: No URL encoding tool found. Install python3, python, perl, or jq." >&2
-      exit 1
-    }
-  } 2>/dev/null
+  python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$FILE_PATH" 2>/dev/null || \
+  python -c "import urllib, sys; print(urllib.quote(sys.argv[1], safe=''))" "$FILE_PATH" 2>/dev/null || \
+  perl -MURI::Escape -e "print URI::Escape::uri_escape_utf8(\$ARGV[0]);" "$FILE_PATH" 2>/dev/null || \
+  printf '%s' "$FILE_PATH" | jq -sRr @uri 2>/dev/null || {
+    echo "Error: No URL encoding tool found. Install python3, python, perl, or jq." >&2
+    exit 1
+  }
 )
 
 PROTOCOL="obsidian://external-open?file=$ENCODED_PATH"
@@ -41,7 +40,7 @@ PROTOCOL="obsidian://external-open?file=$ENCODED_PATH"
 open_uri() {
   local uri="$1"
   if command -v xdg-open &> /dev/null; then
-    nohup xdg-open "$uri" > /dev/null &
+    nohup xdg-open "$uri" > /dev/null 2>&1 &
     return 0
   fi
   if command -v gio &> /dev/null; then
