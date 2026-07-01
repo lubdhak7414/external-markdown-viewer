@@ -52,10 +52,21 @@ if [ "$UNINSTALL" = true ]; then
   if [ -f "$BACKUP_FILE" ]; then
     PREVIOUS_HANDLER=$(cat "$BACKUP_FILE")
     if command -v duti &> /dev/null; then
-      duti -s "$PREVIOUS_HANDLER" md all 2>/dev/null || true
+      CURRENT_HANDLER=$(duti -x md 2>/dev/null | grep -E '^\w+\.\w+' | head -1 || echo "")
+      if [ "$CURRENT_HANDLER" = "com.external-markdown-viewer" ]; then
+        if duti -s "$PREVIOUS_HANDLER" md all 2>/dev/null; then
+          echo "Restored previous handler: $PREVIOUS_HANDLER"
+          rm "$BACKUP_FILE"
+        else
+          echo "Warning: failed to restore previous handler ($PREVIOUS_HANDLER); backup kept at $BACKUP_FILE" >&2
+        fi
+      else
+        rm "$BACKUP_FILE"
+      fi
+    else
+      echo "Warning: duti not found; cannot restore previous handler automatically. Backup kept at $BACKUP_FILE" >&2
+      echo "Manually reset .md associations in Finder → Get Info, or install duti and re-run --uninstall."
     fi
-    rm "$BACKUP_FILE"
-    echo "Restored previous handler: $PREVIOUS_HANDLER"
   elif command -v duti &> /dev/null; then
     duti -r md 2>/dev/null || true
     duti -r markdown 2>/dev/null || true
