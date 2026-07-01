@@ -107,18 +107,18 @@ if [ -f "$ICON_SOURCE" ]; then
           sips -s format png "$BASE_IMAGE" --out "${BASE_IMAGE%.tiff}.png" &>/dev/null || true
           BASE_IMAGE="${BASE_IMAGE%.tiff}.png"
         fi
-        for SIZE in 16 32 128 256 512 1024; do
-          if [ "$SIZE" -le 1024 ]; then
-            DST="$ICONSET_DIR/icon_${SIZE}x${SIZE}.png"
-            cp "$BASE_IMAGE" "$DST" || true
-            sips -z "$SIZE" "$SIZE" "$DST" &>/dev/null || true
-            if [ "$SIZE" -le 512 ]; then
-              DST2X="$ICONSET_DIR/icon_${SIZE}x${SIZE}@2x.png"
-              DOUBLE=$((SIZE * 2))
-              cp "$BASE_IMAGE" "$DST2X" || true
-              sips -z "$DOUBLE" "$DOUBLE" "$DST2X" &>/dev/null || true
-            fi
-          fi
+        # 1024x1024 is intentionally not a standalone iconset entry:
+        # Apple's .iconset format only reaches it via icon_512x512@2x.png,
+        # and an "icon_1024x1024.png" file is invalid and can make
+        # iconutil reject the whole set.
+        for SIZE in 16 32 128 256 512; do
+          DST="$ICONSET_DIR/icon_${SIZE}x${SIZE}.png"
+          cp "$BASE_IMAGE" "$DST" || true
+          sips -z "$SIZE" "$SIZE" "$DST" &>/dev/null || true
+          DST2X="$ICONSET_DIR/icon_${SIZE}x${SIZE}@2x.png"
+          DOUBLE=$((SIZE * 2))
+          cp "$BASE_IMAGE" "$DST2X" || true
+          sips -z "$DOUBLE" "$DOUBLE" "$DST2X" &>/dev/null || true
         done
 
         if iconutil -c icns -o "$RESOURCES_DIR/$ICON_NAME.icns" "$ICONSET_DIR" 2>/dev/null; then
