@@ -43,10 +43,15 @@ if [ "$UNINSTALL" = true ]; then
     PREVIOUS_HANDLER=$(cat "$BACKUP_FILE")
     CURRENT_HANDLER=$(xdg-mime query default text/markdown 2>/dev/null || echo "")
     if [ "$CURRENT_HANDLER" = "external-markdown-viewer.desktop" ]; then
-      xdg-mime default "$PREVIOUS_HANDLER" text/markdown 2>/dev/null || true
-      echo "Restored previous .md handler: $PREVIOUS_HANDLER"
+      if xdg-mime default "$PREVIOUS_HANDLER" text/markdown 2>/dev/null; then
+        echo "Restored previous .md handler: $PREVIOUS_HANDLER"
+        rm "$BACKUP_FILE"
+      else
+        echo "Warning: failed to restore previous .md handler ($PREVIOUS_HANDLER); backup kept at $BACKUP_FILE" >&2
+      fi
+    else
+      rm "$BACKUP_FILE"
     fi
-    rm "$BACKUP_FILE"
   fi
 
   if [ -f "$ICON_FILE" ]; then
