@@ -12,6 +12,7 @@ interface WatchEntry {
 export class FileWatcherManager {
   private plugin: ExternalMarkdownViewer;
   private watchers: WatchEntry[] = [];
+  private generation = 0;
   private debounceTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(plugin: ExternalMarkdownViewer) {
@@ -19,9 +20,18 @@ export class FileWatcherManager {
   }
 
   async startAll(): Promise<void> {
+    this.generation++;
+    const currentGen = this.generation;
     this.stopAll();
-    for (const dir of this.plugin.settings.watchedDirectories) {
-      await this.startWatching(dir);
+
+    const promises = this.plugin.settings.watchedDirectories.map((dir) =>
+      this.startWatching(dir, currentGen)
+    );
+    const results = await Promise.allSettled(promises);
+    for (const result of results) {
+      if (result.status === "rejected") {
+        console.error("External Markdown Viewer: File watcher failed to start", result.reason);
+      }
     }
   }
 
@@ -53,7 +63,7 @@ export class FileWatcherManager {
     });
   }
 
-  private async startWatching(directory: string): Promise<void> {
+  private async startWatching(directory: string, gen: number): Promise<void> {
     try {
       if (!fs.existsSync(directory)) {
         console.warn(`External Markdown Viewer: Watched directory not found: ${directory}`);
@@ -115,7 +125,11 @@ export class FileWatcherManager {
         new Notice(`Watcher error on ${directory}: ${err instanceof Error ? err.message : String(err)}. Update your settings.`);
       });
 
-      this.watchers.push({ directory, watcher });
+      if (gen === this.generation) {
+        this.watchers.push({ directory, watcher });
+      } else {
+        watcher.close();
+      }
     } catch (e) {
       console.error(`External Markdown Viewer: Failed to watch directory ${directory}`, e);
       new Notice(`Failed to watch directory ${directory}: ${e instanceof Error ? e.message : String(e)}`);
