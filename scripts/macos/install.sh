@@ -9,6 +9,7 @@ cleanup() {
   if [ -n "${ICONSET_DIR:-}" ] && [ -d "$ICONSET_DIR" ]; then
     rm -rf "$ICONSET_DIR"
   fi
+  exit 130
 }
 trap cleanup INT TERM HUP QUIT
 
@@ -34,7 +35,7 @@ if [ "$UNINSTALL" = true ]; then
 
   LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-  if [ -d "$APP_DIR" ]; then
+  if [ -n "$HOME" ] && [ -d "$APP_DIR" ]; then
     if [ -x "$LSREGISTER" ]; then
       "$LSREGISTER" -u "$APP_DIR" 2>/dev/null || true
     fi
@@ -85,7 +86,7 @@ if [ -f "$ICON_SOURCE" ]; then
 
   # Generate .icns for proper Finder icon using built-in macOS tools
   if command -v qlmanage &> /dev/null && command -v iconutil &> /dev/null && command -v sips &> /dev/null; then
-    ICONSET_DIR=$(mktemp -d "/tmp/${ICON_NAME}.iconset.XXXXXX")
+    ICONSET_DIR=$(mktemp -d "${TMPDIR:-/tmp}/${ICON_NAME}.iconset.XXXXXX")
     trap 'rm -rf "${ICONSET_DIR:-}" 2>/dev/null || true' EXIT
 
     if qlmanage -t -s 1024 -o "$ICONSET_DIR" "$ICON_SOURCE" &>/dev/null; then
@@ -185,7 +186,7 @@ fi
 BACKUP_FILE="${HOME}/.cache/external-markdown-viewer-mime-backup"
 
 if command -v duti &> /dev/null; then
-  CURRENT_HANDLER=$(duti -x md 2>/dev/null | tail -1 || echo "")
+  CURRENT_HANDLER=$(duti -x md 2>/dev/null | grep -E '^\w+\.\w+' | head -1 || echo "")
   if [ -n "$CURRENT_HANDLER" ] && [ "$CURRENT_HANDLER" != "com.external-markdown-viewer" ]; then
     mkdir -p "$(dirname "$BACKUP_FILE")"
     echo "$CURRENT_HANDLER" > "$BACKUP_FILE"

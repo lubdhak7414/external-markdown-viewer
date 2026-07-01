@@ -11,6 +11,7 @@ cleanup() {
     xdg-mime default "$PREVIOUS_HANDLER" text/markdown 2>/dev/null || true
     echo "Restored handler: $PREVIOUS_HANDLER"
   fi
+  exit 130
 }
 trap cleanup INT TERM HUP QUIT
 
@@ -102,7 +103,6 @@ StartupNotify=false
 NoDisplay=false
 DESKTOP_EOF
 
-chmod +x "$DESKTOP_FILE"
 echo "Created desktop entry: $DESKTOP_FILE"
 
 update-desktop-database "$APPLICATIONS_DIR" || true
