@@ -2,6 +2,8 @@
 
 Open and edit `.md` files from **outside** your Obsidian vault, using Obsidian's real editor. Pair with the companion scripts to set Obsidian as your default `.md` handler.
 
+Requires Obsidian 1.5.0+ on desktop (Linux, macOS, Windows).
+
 ## How It Works
 
 ```
@@ -19,8 +21,9 @@ External .md  ──OS script──▶  obsidian://external-open?file=…  ─�
 
 ### Plugin
 
-1. Copy `plugin/` to your Obsidian vault's `.obsidian/plugins/external-markdown-viewer/` directory
-2. Enable the plugin in Obsidian Settings → Community Plugins
+1. Build the plugin (see [Development](#development)) — `main.js` isn't checked into the repo
+2. Copy `plugin/main.js`, `plugin/manifest.json`, and `plugin/styles.css` to your Obsidian vault's `.obsidian/plugins/external-markdown-viewer/` directory
+3. Enable the plugin in Obsidian Settings → Community Plugins
 
 ### Companion Scripts
 
@@ -66,15 +69,33 @@ The plugin blocks access to:
 
 Symlinks are resolved via `realpathSync` before validation to prevent TOCTOU attacks.
 
+## Limitations
+
+- Desktop only, no mobile support
+- Relative links/embeds in an external file resolve against the vault, not the file's real folder
+- While a file is open, its mirror briefly appears in File Explorer / search / graph under `_external-mirror/` (cleaned up on close)
+- Directory watching (`fs.watch`) is top-level only and can be unreliable on network mounts or in Docker
+
 ## Development
 
 ```bash
 cd plugin
 npm install
 npm run dev       # esbuild watch mode
-npm run build     # production build
-npm run lint      # eslint (quality gate)
+npm run lint      # eslint (quality gate, must be 0 errors)
 ```
+
+Building a bundle requires bypassing `tsc`, which currently fails on 3
+`Cannot find module 'electron'` errors (Electron is provided by Obsidian at
+runtime and marked external in esbuild, but `tsc` doesn't know that). Build
+with the bundler directly instead of `npm run build`:
+
+```bash
+node esbuild.config.mjs production
+```
+
+This produces `plugin/main.js` (gitignored), which Obsidian loads alongside
+`manifest.json` and `styles.css`.
 
 ## License
 
