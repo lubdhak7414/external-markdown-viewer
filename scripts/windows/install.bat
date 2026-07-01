@@ -24,16 +24,28 @@ if %errorlevel% neq 0 (
 if "%UNINSTALL%"=="true" (
   echo Uninstalling External Markdown Viewer...
   ftype ObsidianMDExternal= >nul 2>&1
-  assoc .md= >nul 2>&1
-  assoc .markdown= >nul 2>&1
+
+  REM Only touch the current association if it's still ours -- if the
+  REM user manually switched to a different app after install, leave it.
+  for /f "tokens=2* delims==" %%a in ('assoc .md 2^>nul') do set "CURRENT_ASSOC=%%a"
+  if "!CURRENT_ASSOC!"=="ObsidianMDExternal" assoc .md= >nul 2>&1
+
+  for /f "tokens=2* delims==" %%a in ('assoc .markdown 2^>nul') do set "CURRENT_MD_ASSOC=%%a"
+  if "!CURRENT_MD_ASSOC!"=="ObsidianMDExternal" assoc .markdown= >nul 2>&1
 
   if exist "%BACKUP_FILE%" (
     set /p PREVIOUS_ASSOC=<"%BACKUP_FILE%"
     if not "!PREVIOUS_ASSOC!"=="" (
       assoc .md=!PREVIOUS_ASSOC! >nul 2>&1
-      echo Restored previous .md association: !PREVIOUS_ASSOC!
+      if !errorlevel! equ 0 (
+        echo Restored previous .md association: !PREVIOUS_ASSOC!
+        del "%BACKUP_FILE%" >nul 2>&1
+      ) else (
+        echo Warning: failed to restore previous .md association !PREVIOUS_ASSOC!; backup kept at %BACKUP_FILE% 1>&2
+      )
+    ) else (
+      del "%BACKUP_FILE%" >nul 2>&1
     )
-    del "%BACKUP_FILE%" >nul 2>&1
   ) else (
     echo You may need to re-associate .md files with your preferred editor.
   )
@@ -42,9 +54,15 @@ if "%UNINSTALL%"=="true" (
     set /p PREVIOUS_MD_ASSOC=<"%BACKUP_FILE_MD%"
     if not "!PREVIOUS_MD_ASSOC!"=="" (
       assoc .markdown=!PREVIOUS_MD_ASSOC! >nul 2>&1
-      echo Restored previous .markdown association: !PREVIOUS_MD_ASSOC!
+      if !errorlevel! equ 0 (
+        echo Restored previous .markdown association: !PREVIOUS_MD_ASSOC!
+        del "%BACKUP_FILE_MD%" >nul 2>&1
+      ) else (
+        echo Warning: failed to restore previous .markdown association !PREVIOUS_MD_ASSOC!; backup kept at %BACKUP_FILE_MD% 1>&2
+      )
+    ) else (
+      del "%BACKUP_FILE_MD%" >nul 2>&1
     )
-    del "%BACKUP_FILE_MD%" >nul 2>&1
   )
 
   echo Uninstall complete.
