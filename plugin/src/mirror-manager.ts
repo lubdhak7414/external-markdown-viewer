@@ -26,7 +26,7 @@ interface MirrorEntry {
   originalDirWatcher: fs.FSWatcher | null;
   writeBackTimer: number | null;
   opened: boolean;
-  finalizing: boolean;
+  finalizePromise: Promise<void> | null;
 }
 
 export class MirrorManager {
@@ -129,7 +129,7 @@ export class MirrorManager {
       originalDirWatcher: null,
       writeBackTimer: null,
       opened: false,
-      finalizing: false,
+      finalizePromise: null,
     };
     this.byMirror.set(mirrorPath, entry);
     this.byOriginal.set(originalPath, mirrorPath);
@@ -155,12 +155,13 @@ export class MirrorManager {
 
   private onVaultModify(file: TFile): void {
     const entry = this.byMirror.get(file.path);
-    if (!entry) return;
+    if (!entry || entry.finalizePromise) return;
     if (entry.writeBackTimer !== null) {
       window.clearTimeout(entry.writeBackTimer);
     }
     entry.writeBackTimer = window.setTimeout(async () => {
       entry.writeBackTimer = null;
+      if (entry.finalizePromise) return;
       try {
         const content = await this.app.vault.read(file);
         if (normalizeLineEndings(content) === normalizeLineEndings(entry.syncedContent)) return;
@@ -237,10 +238,18 @@ export class MirrorManager {
     }
   }
 
-  private async finalize(entry: MirrorEntry, deleteMirror: boolean): Promise<void> {
-    if (entry.finalizing) return;
-    entry.finalizing = true;
+  // Dedupes concurrent finalize() calls on the same entry (e.g. onLayoutChange
+  // firing a fire-and-forget finalize just before onunload awaits one) so that
+  // every caller observes the same real completion instead of a second call
+  // returning instantly while the first is still writing back.
+  private finalize(entry: MirrorEntry, deleteMirror: boolean): Promise<void> {
+    if (entry.finalizePromise) return entry.finalizePromise;
+    const promise = this.doFinalize(entry, deleteMirror);
+    entry.finalizePromise = promise;
+    return promise;
+  }
 
+  private async doFinalize(entry: MirrorEntry, deleteMirror: boolean): Promise<void> {
     if (entry.writeBackTimer !== null) {
       window.clearTimeout(entry.writeBackTimer);
       entry.writeBackTimer = null;
@@ -280,8 +289,13 @@ export class MirrorManager {
         }
       }
     } else {
-      entry.finalizing = false;
+      entry.finalizePromise = null;
       this.startOriginalWatch(entry);
+      if (!entry.originalDirWatcher) {
+        console.error(
+          `External Markdown Viewer: could not re-arm watcher for ${entry.originalPath}; pending edits will only be retried on next Obsidian restart`
+        );
+      }
     }
     await this.persistMap();
   }
