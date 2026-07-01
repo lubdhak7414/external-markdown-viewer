@@ -142,8 +142,10 @@ export class MirrorManager {
       try {
         const content = await this.app.vault.read(file);
         if (content === entry.syncedContent) return;
-        await fs.promises.writeFile(entry.originalPath, content, "utf-8");
+        // Set syncedContent BEFORE writing back to prevent the resulting
+        // fs.watch event from treating our own write as an external change.
         entry.syncedContent = content;
+        await fs.promises.writeFile(entry.originalPath, content, "utf-8");
       } catch (e) {
         new Notice(`Failed to save external file: ${errMsg(e)}`);
       }
