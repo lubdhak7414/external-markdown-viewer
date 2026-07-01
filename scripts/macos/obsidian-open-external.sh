@@ -10,7 +10,13 @@ if [ $# -lt 1 ]; then
   exit 1
 fi
 
-FILE_PATH="$(cd "$(dirname -- "$1")" 2>/dev/null && pwd -P)/$(basename -- "$1")"
+FILE_PATH=$(realpath -- "$1" 2>/dev/null || true)
+if [ -z "$FILE_PATH" ]; then
+  FILE_PATH="$(cd "$(dirname -- "$1")" 2>/dev/null && pwd -P)/$(basename -- "$1")"
+fi
+if [ ! -f "$FILE_PATH" ]; then
+  FILE_PATH="$1"
+fi
 
 if [ ! -f "$FILE_PATH" ]; then
   echo "Error: File not found: $FILE_PATH"
@@ -19,7 +25,7 @@ fi
 
 ENCODED_PATH=$(python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$FILE_PATH" 2>/dev/null || \
   python -c "import urllib, sys; print(urllib.quote(sys.argv[1], safe=''))" "$FILE_PATH" 2>/dev/null || \
-  perl -MURI::Escape -e "print URI::Escape::uri_escape(\$ARGV[0]);" "$FILE_PATH" 2>/dev/null || \
+  perl -MURI::Escape -e "print URI::Escape::uri_escape_utf8(\$ARGV[0]);" "$FILE_PATH" 2>/dev/null || \
   printf '%s' "$FILE_PATH" | jq -sRr @uri 2>/dev/null || {
     echo "Error: No URL encoding tool found (install python3, python, perl, or jq)" >&2
     exit 1
