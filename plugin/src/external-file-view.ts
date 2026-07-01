@@ -82,7 +82,18 @@ export class ExternalFileView extends ItemView {
           new Notice("Please drop a .md file");
           return;
         }
-        const droppedPath = (file as { path?: string }).path ?? null;
+        // Electron 30+ removed File.path; prefer webUtils.getPathForFile and
+        // fall back to the legacy property for older Electron builds.
+        let droppedPath: string | null = null;
+        try {
+          const { webUtils } = await import("electron");
+          droppedPath = webUtils.getPathForFile(file) || null;
+        } catch {
+          droppedPath = null;
+        }
+        if (!droppedPath) {
+          droppedPath = (file as { path?: string }).path ?? null;
+        }
         if (!droppedPath) {
           new Notice("Cannot access file path from this source");
           return;
