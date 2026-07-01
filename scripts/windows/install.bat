@@ -1,0 +1,115 @@
+@echo off
+REM Install the External Markdown Viewer companion script on Windows.
+REM Registers the batch script as the default handler for .md files.
+
+setlocal disabledelayedexpansion
+
+set "SCRIPT_DIR=%~dp0"
+set "SCRIPT_PATH=%SCRIPT_DIR%obsidian-open-external.bat"
+set "ICON_SOURCE=%SCRIPT_DIR%external-markdown-viewer.svg"
+set "UNINSTALL=false"
+set "BACKUP_FILE=%TEMP%\external-markdown-viewer-backup-assoc.txt"
+set "BACKUP_FILE_MD=%TEMP%\external-markdown-viewer-backup-markdown-assoc.txt"
+
+if /I "%1"=="--uninstall" set UNINSTALL=true
+
+REM Check for Administrator privileges
+fsutil dirty query %systemdrive% >nul 2>&1
+if %errorlevel% neq 0 (
+  echo ERROR: Administrator privileges required. >&2
+  echo Right-click this script and select "Run as administrator". >&2
+  pause
+  exit /b 1
+)
+
+setlocal enabledelayedexpansion
+if "%UNINSTALL%"=="true" (
+  echo Uninstalling External Markdown Viewer...
+  ftype ObsidianMDExternal= >nul 2>&1
+  assoc .md= >nul 2>&1
+  assoc .markdown= >nul 2>&1
+
+  if exist "%BACKUP_FILE%" (
+    set /p PREVIOUS_ASSOC=<"%BACKUP_FILE%"
+    if not "!PREVIOUS_ASSOC!"=="" (
+      assoc .md=!PREVIOUS_ASSOC! >nul 2>&1
+      echo Restored previous .md association: !PREVIOUS_ASSOC!
+    )
+    del "%BACKUP_FILE%" >nul 2>&1
+  ) else (
+    echo You may need to re-associate .md files with your preferred editor.
+  )
+
+  if exist "%BACKUP_FILE_MD%" (
+    set /p PREVIOUS_MD_ASSOC=<"%BACKUP_FILE_MD%"
+    if not "!PREVIOUS_MD_ASSOC!"=="" (
+      assoc .markdown=!PREVIOUS_MD_ASSOC! >nul 2>&1
+      echo Restored previous .markdown association: !PREVIOUS_MD_ASSOC!
+    )
+    del "%BACKUP_FILE_MD%" >nul 2>&1
+  )
+
+  echo Uninstall complete.
+  exit /b 0
+)
+
+if not exist "%SCRIPT_PATH%" (
+  echo Error: Companion script not found at %SCRIPT_PATH%
+  pause
+  exit /b 1
+)
+
+echo Installing External Markdown Viewer...
+
+REM Check for icon file presence
+if exist "%ICON_SOURCE%" (
+  echo Installed icon: %ICON_SOURCE%
+) else (
+  echo Warning: icon not found at %ICON_SOURCE% >&2
+)
+
+REM Backup current .md association
+for /f "tokens=2* delims==" %%a in ('assoc .md 2^>nul') do set "CURRENT_ASSOC=%%a"
+if defined CURRENT_ASSOC (
+  <nul set /p "=%CURRENT_ASSOC%" > "%BACKUP_FILE%"
+  echo Backed up current .md association: %CURRENT_ASSOC%
+)
+
+REM Backup current .markdown association
+for /f "tokens=2* delims==" %%a in ('assoc .markdown 2^>nul') do set "CURRENT_MD_ASSOC=%%a"
+if defined CURRENT_MD_ASSOC (
+  <nul set /p "=%CURRENT_MD_ASSOC%" > "%BACKUP_FILE_MD%"
+  echo Backed up current .markdown association: %CURRENT_MD_ASSOC%
+)
+
+REM Register file type and associate with our script
+assoc .md=ObsidianMDExternal
+if %errorlevel% neq 0 (
+  echo ERROR: Failed to associate .md files. >&2
+  pause
+  exit /b 1
+)
+assoc .markdown=ObsidianMDExternal
+if %errorlevel% neq 0 (
+  echo ERROR: Failed to associate .markdown files. >&2
+  pause
+  exit /b 1
+)
+ftype ObsidianMDExternal=%comspec% /D /C call "%SCRIPT_PATH%" "%%1"
+if %errorlevel% neq 0 (
+  echo ERROR: Failed to register file type command. >&2
+  pause
+  exit /b 1
+)
+
+echo.
+echo === Installation Complete ===
+echo.
+echo .md files are now associated with External Markdown Viewer.
+echo Double-click any .md file to open it in Obsidian.
+echo.
+echo Make sure Obsidian is running and the plugin is enabled.
+echo.
+echo To revert, run: %~nx0 --uninstall
+
+endlocal

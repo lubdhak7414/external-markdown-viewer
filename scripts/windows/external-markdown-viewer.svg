@@ -1,0 +1,16 @@
+<svg width="512" height="512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8254f0"/>
+      <stop offset="1" stop-color="#6c31e3"/>
+    </linearGradient>
+  </defs>
+  <rect x="32" y="32" width="448" height="448" rx="116" fill="url(#bg)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="46" stroke-linecap="round" stroke-linejoin="round">
+    <!-- M -->
+    <polyline points="124,338 124,174 206,262 288,174 288,338"/>
+    <!-- down arrow -->
+    <line x1="372" y1="174" x2="372" y2="312"/>
+    <polyline points="332,272 372,318 412,272"/>
+  </g>
+</svg>
