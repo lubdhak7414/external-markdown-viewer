@@ -122,7 +122,21 @@ export class FileWatcherManager {
       });
       watcher.on("error", (err) => {
         console.error(`File watcher error on ${directory}:`, err);
-        new Notice(`Watcher error on ${directory}: ${err instanceof Error ? err.message : String(err)}. Update your settings.`);
+        new Notice(`Watcher error on ${directory}: ${err instanceof Error ? err.message : String(err)}. Attempting to restart.`);
+        // The watcher is dead once it errors; drop it and try to re-attach so
+        // a transient error (e.g. a network mount blip) doesn't permanently
+        // stop watching this directory. startWatching() re-checks that the
+        // directory still exists first, so a genuinely-gone directory won't
+        // loop — it bails out with a notice instead of re-watching.
+        this.watchers = this.watchers.filter((entry) => entry.watcher !== watcher);
+        try {
+          watcher.close();
+        } catch {
+          /* already closed */
+        }
+        if (gen === this.generation) {
+          this.startWatching(directory, gen);
+        }
       });
 
       if (gen === this.generation) {
