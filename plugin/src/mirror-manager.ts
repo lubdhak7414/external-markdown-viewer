@@ -11,6 +11,14 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+// vault.read() always normalizes line endings to "\n"; a raw fs read of the
+// original file preserves whatever the file actually uses (e.g. "\r\n" on
+// Windows-authored files). Comparisons between the two must normalize both
+// sides first, or every external edit looks like a conflict.
+function normalizeLineEndings(s: string): string {
+  return s.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
 interface MirrorEntry {
   originalPath: string;
   mirrorPath: string;
@@ -71,6 +79,14 @@ export class MirrorManager {
         await this.revealOrOpen(existing);
         return;
       }
+      const staleEntry = this.byMirror.get(existingMirror);
+      if (staleEntry?.originalDirWatcher) {
+        try {
+          staleEntry.originalDirWatcher.close();
+        } catch {
+          /* ignore */
+        }
+      }
       this.byOriginal.delete(originalPath);
       this.byMirror.delete(existingMirror);
     }
@@ -87,18 +103,24 @@ export class MirrorManager {
     const mirrorPath = this.computeMirrorPath(originalPath);
 
     let file = this.app.vault.getAbstractFileByPath(mirrorPath);
-    if (!(file instanceof TFile)) {
+    if (file instanceof TFile) {
+      // Pre-existing mirror file (e.g. left over from a prior session): sync
+      // it to the current on-disk content.
+      await this.app.vault.modify(file, content);
+    } else {
       try {
         file = await this.app.vault.create(mirrorPath, content);
       } catch {
         file = this.app.vault.getAbstractFileByPath(mirrorPath);
+        if (file instanceof TFile) {
+          await this.app.vault.modify(file, content);
+        }
       }
     }
     if (!(file instanceof TFile)) {
       new Notice("Could not create the editable mirror file");
       return;
     }
-    await this.app.vault.modify(file, content);
 
     const entry: MirrorEntry = {
       originalPath,
@@ -141,7 +163,7 @@ export class MirrorManager {
       entry.writeBackTimer = null;
       try {
         const content = await this.app.vault.read(file);
-        if (content === entry.syncedContent) return;
+        if (normalizeLineEndings(content) === normalizeLineEndings(entry.syncedContent)) return;
         // Set syncedContent BEFORE writing back to prevent the resulting
         // fs.watch event from treating our own write as an external change.
         entry.syncedContent = content;
@@ -180,7 +202,7 @@ export class MirrorManager {
     } catch {
       return;
     }
-    if (originalContent === entry.syncedContent) return;
+    if (normalizeLineEndings(originalContent) === normalizeLineEndings(entry.syncedContent)) return;
     const file = this.app.vault.getAbstractFileByPath(entry.mirrorPath);
     if (!(file instanceof TFile)) return;
     let mirrorContent: string;
@@ -189,8 +211,7 @@ export class MirrorManager {
     } catch {
       return;
     }
-    // Normalize Windows backslashes for consistent comparison.
-    if (mirrorContent === entry.syncedContent) {
+    if (normalizeLineEndings(mirrorContent) === normalizeLineEndings(entry.syncedContent)) {
       entry.syncedContent = originalContent;
       await this.app.vault.modify(file, originalContent);
       new Notice(`Reloaded external changes: ${path.basename(entry.originalPath)}`);
@@ -238,7 +259,7 @@ export class MirrorManager {
     if (file instanceof TFile) {
       try {
         const content = await this.app.vault.read(file);
-        if (content !== entry.syncedContent) {
+        if (normalizeLineEndings(content) !== normalizeLineEndings(entry.syncedContent)) {
           await fs.promises.writeFile(entry.originalPath, content, "utf-8");
           entry.syncedContent = content;
         }
