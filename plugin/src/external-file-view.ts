@@ -118,7 +118,16 @@ export class ExternalFileView extends ItemView {
     if (this.editMode && this.hasUnsavedChanges) {
       const saved = await this.saveCurrentFile();
       if (!saved) {
-        new Notice(`Failed to save unsaved changes before closing: ${path.basename(this.currentFilePath ?? "")}`);
+        // The view is about to be torn down either way (Obsidian doesn't let
+        // onClose veto the close), so the in-memory edits below are lost
+        // regardless. Write them to a sidecar file so a failed save doesn't
+        // silently destroy the user's edits.
+        const backupPath = await this.writeRecoveryBackup();
+        new Notice(
+          backupPath
+            ? `Failed to save unsaved changes before closing; recovered to ${path.basename(backupPath)}`
+            : `Failed to save unsaved changes before closing: ${path.basename(this.currentFilePath ?? "")}`
+        );
       }
     }
     this.editorEl.empty();
@@ -323,6 +332,21 @@ export class ExternalFileView extends ItemView {
         e instanceof Error ? e.message : String(e)
       );
       return false;
+    }
+  }
+
+  private async writeRecoveryBackup(): Promise<string | null> {
+    if (!this.currentFilePath || !this.textAreaEl) return null;
+    const backupPath = `${this.currentFilePath}.unsaved-${Date.now()}.bak`;
+    try {
+      await fs.promises.writeFile(backupPath, this.textAreaEl.value, "utf-8");
+      return backupPath;
+    } catch (e) {
+      console.error(
+        "External Markdown Viewer: Failed to write recovery backup",
+        e instanceof Error ? e.message : String(e)
+      );
+      return null;
     }
   }
 
