@@ -265,61 +265,39 @@ export default class ExternalMarkdownViewer extends Plugin {
       return;
     }
     try {
-      const vaultPath = this.getVaultBasePath();
-      if (!vaultPath) {
-        new Notice("Could not determine vault path");
+      let content: string;
+      try {
+        content = await fs.promises.readFile(filePath, "utf-8");
+      } catch (e) {
+        new Notice(`Could not read file: ${e instanceof Error ? e.message : String(e)}`);
         return;
       }
+
       const fileName = path.basename(filePath);
-      const targetPath = path.join(vaultPath, fileName);
       const ext = path.extname(fileName);
       const base = fileName.slice(0, -ext.length);
-      let uniquePath = targetPath;
+
+      // vault.create() registers the file in Obsidian's index synchronously
+      // (unlike a raw fs write, which is only picked up later by Obsidian's
+      // own async file watcher), so the returned TFile can be opened right away.
+      let vaultRelative = fileName;
       let counter = 0;
-      let copied = false;
-      while (counter < 100) {
+      let file: TFile | null = null;
+      while (counter < 100 && !file) {
         try {
-          fs.copyFileSync(filePath, uniquePath, fs.constants.COPYFILE_EXCL);
-          copied = true;
-          break;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-            counter++;
-            uniquePath = path.join(vaultPath, `${base} (${counter})${ext}`);
-          } else {
-            throw err;
-          }
+          file = await this.app.vault.create(vaultRelative, content);
+        } catch {
+          counter++;
+          vaultRelative = `${base} (${counter})${ext}`;
         }
       }
-      if (!copied) {
+      if (!file) {
         new Notice("Could not import: too many files with that name in the vault");
         return;
       }
-      const vaultRelative = path.relative(vaultPath, uniquePath).replace(/\\/g, "/");
-      const vaultFile = this.app.vault.getAbstractFileByPath(vaultRelative);
-      if (vaultFile instanceof TFile) {
-        await this.app.workspace.getLeaf(false).openFile(vaultFile);
-      } else {
-        window.setTimeout(() => {
-          try {
-            const late = this.app.vault.getAbstractFileByPath(vaultRelative);
-            if (late instanceof TFile) {
-              this.app.workspace.getLeaf(false).openFile(late).catch((openErr) =>
-                console.error(
-                  "External Markdown Viewer: Deferred open failed",
-                  openErr instanceof Error ? openErr.message : String(openErr)
-                )
-              );
-            }
-          } catch (e) {
-            console.error(
-              "External Markdown Viewer: Deferred open failed",
-              e instanceof Error ? e.message : String(e)
-            );
-          }
-        }, 0);
-      }
-      new Notice(`Imported to vault: ${path.basename(uniquePath)}`);
+
+      await this.app.workspace.getLeaf(false).openFile(file);
+      new Notice(`Imported to vault: ${file.name}`);
     } catch (e) {
       new Notice(`Failed to import file: ${e instanceof Error ? e.message : String(e)}`);
     }
