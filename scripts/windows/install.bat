@@ -1,8 +1,7 @@
 @echo off
+setlocal enabledelayedexpansion
 REM Install the External Markdown Viewer companion script on Windows.
 REM Registers the batch script as the default handler for .md files.
-
-setlocal disabledelayedexpansion
 
 set "SCRIPT_DIR=%~dp0"
 set "SCRIPT_PATH=%SCRIPT_DIR%obsidian-open-external.bat"
@@ -14,15 +13,14 @@ set "BACKUP_FILE_MD=%TEMP%\external-markdown-viewer-backup-markdown-assoc.txt"
 if /I "%1"=="--uninstall" set UNINSTALL=true
 
 REM Check for Administrator privileges
-fsutil dirty query %systemdrive% >nul 2>&1
+net session >nul 2>&1
 if %errorlevel% neq 0 (
-  echo ERROR: Administrator privileges required. >&2
-  echo Right-click this script and select "Run as administrator". >&2
+  echo ERROR: Administrator privileges required. 1>&2
+  echo Right-click this script and select "Run as administrator". 1>&2
   pause
   exit /b 1
 )
 
-setlocal enabledelayedexpansion
 if "%UNINSTALL%"=="true" (
   echo Uninstalling External Markdown Viewer...
   ftype ObsidianMDExternal= >nul 2>&1
@@ -65,7 +63,7 @@ REM Check for icon file presence
 if exist "%ICON_SOURCE%" (
   echo Installed icon: %ICON_SOURCE%
 ) else (
-  echo Warning: icon not found at %ICON_SOURCE% >&2
+  echo Warning: icon not found at %ICON_SOURCE% 1>&2
 )
 
 REM Backup current .md association
@@ -85,19 +83,19 @@ if defined CURRENT_MD_ASSOC (
 REM Register file type and associate with our script
 assoc .md=ObsidianMDExternal
 if %errorlevel% neq 0 (
-  echo ERROR: Failed to associate .md files. >&2
+  echo ERROR: Failed to associate .md files. 1>&2
   pause
   exit /b 1
 )
 assoc .markdown=ObsidianMDExternal
 if %errorlevel% neq 0 (
-  echo ERROR: Failed to associate .markdown files. >&2
+  echo ERROR: Failed to associate .markdown files. 1>&2
   pause
   exit /b 1
 )
 ftype ObsidianMDExternal=%comspec% /D /C call "%SCRIPT_PATH%" "%%1"
 if %errorlevel% neq 0 (
-  echo ERROR: Failed to register file type command. >&2
+  echo ERROR: Failed to register file type command. 1>&2
   pause
   exit /b 1
 )
