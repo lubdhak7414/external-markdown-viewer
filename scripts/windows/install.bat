@@ -66,16 +66,17 @@ if exist "%ICON_SOURCE%" (
   echo Warning: icon not found at %ICON_SOURCE% 1>&2
 )
 
-REM Backup current .md association
+REM Backup current .md association (skip if already ours, to avoid
+REM clobbering the real backup on a re-run of install)
 for /f "tokens=2* delims==" %%a in ('assoc .md 2^>nul') do set "CURRENT_ASSOC=%%a"
-if defined CURRENT_ASSOC (
+if defined CURRENT_ASSOC if not "%CURRENT_ASSOC%"=="ObsidianMDExternal" (
   <nul set /p "=%CURRENT_ASSOC%" > "%BACKUP_FILE%"
   echo Backed up current .md association: %CURRENT_ASSOC%
 )
 
-REM Backup current .markdown association
+REM Backup current .markdown association (same guard as above)
 for /f "tokens=2* delims==" %%a in ('assoc .markdown 2^>nul') do set "CURRENT_MD_ASSOC=%%a"
-if defined CURRENT_MD_ASSOC (
+if defined CURRENT_MD_ASSOC if not "%CURRENT_MD_ASSOC%"=="ObsidianMDExternal" (
   <nul set /p "=%CURRENT_MD_ASSOC%" > "%BACKUP_FILE_MD%"
   echo Backed up current .markdown association: %CURRENT_MD_ASSOC%
 )
