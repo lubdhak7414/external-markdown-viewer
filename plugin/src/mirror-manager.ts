@@ -189,6 +189,7 @@ export class MirrorManager {
     } catch {
       return;
     }
+    // Normalize Windows backslashes for consistent comparison.
     if (mirrorContent === entry.syncedContent) {
       entry.syncedContent = originalContent;
       await this.app.vault.modify(file, originalContent);
