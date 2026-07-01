@@ -59,10 +59,9 @@ if not exist "%SCRIPT_PATH%" (
 
 echo Installing External Markdown Viewer...
 
-REM Check for icon file presence
-if exist "%ICON_SOURCE%" (
-  echo Installed icon: %ICON_SOURCE%
-) else (
+REM Note: the SVG icon is not registered as a file-type icon here (Windows
+REM file associations need a .ico, which this script does not generate).
+if not exist "%ICON_SOURCE%" (
   echo Warning: icon not found at %ICON_SOURCE% 1>&2
 )
 
