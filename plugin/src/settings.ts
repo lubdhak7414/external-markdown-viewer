@@ -78,7 +78,12 @@ export class ExternalMarkdownViewerSettingTab extends PluginSettingTab {
     if (!dirPath) return;
     // Normalize backslashes and strip trailing separators so "/a/b" and "/a/b/"
     // and "C:\a\b" all resolve to the same canonical form.
-    const normalized = dirPath.replace(/\\/g, "/").replace(/[/]+$/, "") || dirPath;
+    let normalized = dirPath.replace(/\\/g, "/").replace(/[/]+$/, "") || "/";
+    // A bare drive letter ("C:") is a drive-RELATIVE path on Windows (the
+    // process CWD on that drive), not the drive root — keep the slash.
+    if (/^[a-zA-Z]:$/.test(normalized)) {
+      normalized += "/";
+    }
 
     if (this.plugin.settings.watchedDirectories.includes(normalized)) {
       return;
