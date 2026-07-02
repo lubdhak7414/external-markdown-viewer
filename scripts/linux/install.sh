@@ -7,9 +7,16 @@ set -euo pipefail
 cleanup() {
   echo "Installation interrupted. Restoring previous configuration..."
   if [ -n "${BACKUP_FILE:-}" ] && [ -f "$BACKUP_FILE" ]; then
-    PREVIOUS_HANDLER=$(cat "$BACKUP_FILE")
-    xdg-mime default "$PREVIOUS_HANDLER" text/markdown 2>/dev/null || true
-    echo "Restored handler: $PREVIOUS_HANDLER"
+    # Only restore if we are still the current handler — the backup may be
+    # from an earlier install, and the user may have set a different handler
+    # manually since then (same guard as the uninstall path).
+    CURRENT_HANDLER=$(xdg-mime query default text/markdown 2>/dev/null || echo "")
+    if [ "$CURRENT_HANDLER" = "external-markdown-viewer.desktop" ]; then
+      PREVIOUS_HANDLER=$(cat "$BACKUP_FILE")
+      if xdg-mime default "$PREVIOUS_HANDLER" text/markdown 2>/dev/null; then
+        echo "Restored handler: $PREVIOUS_HANDLER"
+      fi
+    fi
   fi
   exit 130
 }
