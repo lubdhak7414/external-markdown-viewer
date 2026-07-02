@@ -88,15 +88,9 @@ export function registerProtocolHandler(plugin: ExternalMarkdownViewer): void {
     const filePath = Array.isArray(rawFileParam) ? rawFileParam[0] : rawFileParam;
 
     try {
-      let decodedPath: string;
-      try {
-        decodedPath = decodeURIComponent(filePath);
-      } catch {
-        new Notice("Invalid percent-encoding in file path");
-        return;
-      }
-
-      const resolvedPath = path.resolve(decodedPath);
+      // Obsidian already URI-decodes protocol params; decoding again here
+      // would corrupt paths containing literal "%" characters.
+      const resolvedPath = path.resolve(filePath);
 
       let homeDir: string | null = null;
       try {
