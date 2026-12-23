@@ -96,6 +96,11 @@ export class MirrorManager {
       /* keep the given path if it can't be resolved */
     }
 
+    // If its tab was just closed, let that finish first: it deletes the mirror,
+    // which must not happen to a mirror that has been reopened.
+    const closing = this.byMirror.get(this.byOriginal.get(originalPath) ?? "")?.finalizePromise;
+    if (closing) await closing;
+
     const existingMirror = this.byOriginal.get(originalPath);
     if (existingMirror) {
       const existing = this.app.vault.getAbstractFileByPath(existingMirror);
@@ -124,7 +129,13 @@ export class MirrorManager {
 
     let content: string;
     try {
-      content = await fs.promises.readFile(originalPath, "utf-8");
+      const raw = await fs.promises.readFile(originalPath);
+      content = raw.toString("utf-8");
+      if (!Buffer.from(content, "utf-8").equals(raw)) {
+        // Saving would replace every character that failed to decode.
+        new Notice(`Not opened, because it is not UTF-8 text: ${path.basename(originalPath)}`);
+        return;
+      }
     } catch (e) {
       new Notice(`Failed to read external file: ${errMsg(e)}`);
       return;
@@ -195,20 +206,25 @@ export class MirrorManager {
       entry.writeBackTimer = null;
       if (entry.finalizePromise) return;
       try {
-        const content = await this.app.vault.read(file);
-        await this.writeBack(entry, content);
+        await this.writeBack(entry, file);
       } catch (e) {
         new Notice(`Failed to save external file: ${errMsg(e)}`);
       }
     }, WRITE_BACK_DEBOUNCE_MS);
   }
 
-  // Serialized per entry so the debounced save and the close-time flush can't
-  // interleave their reads and writes of the original.
-  private writeBack(entry: MirrorEntry, content: string): Promise<void> {
-    const run = () => this.doWriteBack(entry, content);
-    entry.writing = entry.writing.then(run, run);
+  // Serialized per entry so saves, the close-time flush and reloads of the
+  // original can't interleave. Each task must read both files itself: content
+  // read before its turn may be stale by the time it runs.
+  private enqueue(entry: MirrorEntry, task: () => Promise<void>): Promise<void> {
+    entry.writing = entry.writing.then(task, task);
     return entry.writing;
+  }
+
+  private writeBack(entry: MirrorEntry, file: TFile): Promise<void> {
+    return this.enqueue(entry, async () =>
+      this.doWriteBack(entry, await this.app.vault.read(file))
+    );
   }
 
   private async doWriteBack(entry: MirrorEntry, content: string): Promise<void> {
@@ -216,22 +232,27 @@ export class MirrorManager {
     const synced = normalizeLineEndings(entry.syncedContent);
     if (next === synced) return;
 
-    let current: string | null = null;
+    let raw: Buffer | null = null;
     try {
-      current = await fs.promises.readFile(entry.originalPath, "utf-8");
+      raw = await fs.promises.readFile(entry.originalPath);
     } catch (e) {
       // A deleted original is recreated; any other read error must not be
       // followed by a blind overwrite.
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
 
+    const current = raw === null ? null : raw.toString("utf-8");
+
     // Someone else changed the original since the last sync: keep their
     // version next to it before overwriting. If this fails, don't overwrite.
-    if (current !== null) {
+    if (raw !== null && current !== null) {
       const onDisk = normalizeLineEndings(current);
       if (onDisk !== synced && onDisk !== next) {
         const conflictPath = `${entry.originalPath}.conflict-${Date.now()}.md`;
-        await fs.promises.writeFile(conflictPath, current, "utf-8");
+        await fs.promises.writeFile(conflictPath, raw);
+        // Their version is safe now. If the write below fails, the retries
+        // must not save another copy of it each time.
+        entry.syncedContent = current;
         new Notice(
           `${path.basename(entry.originalPath)} also changed on disk; that version was saved as ${path.basename(conflictPath)}`
         );
@@ -272,9 +293,11 @@ export class MirrorManager {
     }
   }
 
-  private async onOriginalChanged(entry: MirrorEntry): Promise<void> {
-    // Let an in-flight save of our own finish so it isn't seen as external.
-    await entry.writing.catch(() => undefined);
+  private onOriginalChanged(entry: MirrorEntry): Promise<void> {
+    return this.enqueue(entry, () => this.reloadOriginal(entry));
+  }
+
+  private async reloadOriginal(entry: MirrorEntry): Promise<void> {
     let originalContent: string;
     try {
       originalContent = await fs.promises.readFile(entry.originalPath, "utf-8");
@@ -370,8 +393,13 @@ export class MirrorManager {
     let writeOk = true;
     if (file instanceof TFile) {
       try {
-        const content = await this.app.vault.read(file);
-        await this.writeBack(entry, content);
+        // Closing a tab saves the editor too, possibly after the first read.
+        // Repeat until the mirror about to be deleted is what was written.
+        let mirror: string;
+        do {
+          await this.writeBack(entry, file);
+          mirror = await this.app.vault.read(file);
+        } while (normalizeLineEndings(mirror) !== normalizeLineEndings(entry.syncedContent));
       } catch (e) {
         writeOk = false;
         new Notice(`Failed to save external file on close (keeping mirror): ${errMsg(e)}`);
@@ -381,7 +409,8 @@ export class MirrorManager {
     if (writeOk) {
       this.byMirror.delete(entry.mirrorPath);
       this.byOriginal.delete(entry.originalPath);
-      if (deleteMirror && file instanceof TFile) {
+      // A note the user moved out of the mirror folder is theirs to keep.
+      if (deleteMirror && file instanceof TFile && file.path.startsWith(MIRROR_DIR + "/")) {
         try {
           await this.app.vault.delete(file);
         } catch {
@@ -501,12 +530,12 @@ export class MirrorManager {
         }
         if (
           originalContent !== null &&
-          syncedHash !== null &&
-          this.hashContent(originalContent) !== syncedHash
+          (syncedHash === null || this.hashContent(originalContent) !== syncedHash)
         ) {
           // Both the mirror and the original diverged since the last sync
           // (e.g. the original was edited elsewhere while Obsidian was
-          // closed): don't clobber — save the mirror content alongside.
+          // closed), or an old-format map can't tell: don't clobber — save
+          // the mirror content alongside.
           const conflictPath = `${originalPath}.recovered-${Date.now()}.md`;
           try {
             await fs.promises.writeFile(conflictPath, mirrorContent, "utf-8");
