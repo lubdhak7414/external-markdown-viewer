@@ -52,7 +52,7 @@ if [ "$UNINSTALL" = true ]; then
   if [ -f "$BACKUP_FILE" ]; then
     PREVIOUS_HANDLER=$(cat "$BACKUP_FILE")
     if command -v duti &> /dev/null; then
-      CURRENT_HANDLER=$(duti -x md 2>/dev/null | grep -E '^\w+\.\w+' | head -1 || echo "")
+      CURRENT_HANDLER=$(duti -x md 2>/dev/null | tail -n 1 || echo "")
       if [ "$CURRENT_HANDLER" = "com.external-markdown-viewer" ]; then
         if duti -s "$PREVIOUS_HANDLER" md all 2>/dev/null; then
           echo "Restored previous handler: $PREVIOUS_HANDLER"
@@ -197,7 +197,7 @@ fi
 BACKUP_FILE="${HOME}/.cache/external-markdown-viewer-mime-backup"
 
 if command -v duti &> /dev/null; then
-  CURRENT_HANDLER=$(duti -x md 2>/dev/null | grep -E '^\w+\.\w+' | head -1 || echo "")
+  CURRENT_HANDLER=$(duti -x md 2>/dev/null | tail -n 1 || echo "")
   if [ -n "$CURRENT_HANDLER" ] && [ "$CURRENT_HANDLER" != "com.external-markdown-viewer" ]; then
     mkdir -p "$(dirname "$BACKUP_FILE")"
     echo "$CURRENT_HANDLER" > "$BACKUP_FILE"

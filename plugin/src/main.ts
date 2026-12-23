@@ -72,7 +72,6 @@ export default class ExternalMarkdownViewer extends Plugin {
   onunload() {
     this.fileWatcherManager?.stopAll();
     this.mirrorManager?.onunload();
-    this.app.workspace.detachLeavesOfType(VIEW_TYPE_EXTERNAL);
   }
 
   async loadSettings() {
@@ -200,9 +199,10 @@ export default class ExternalMarkdownViewer extends Plugin {
     }
 
     try {
-      const { dialog } = await import("electron");
-      const win = (this.app as any).workspace.containerEl?.win;
-      const result = await dialog.showOpenDialog(win || undefined, {
+      // dialog is a main-process API; Obsidian's renderer reaches it via remote.
+      const electron = await import("electron");
+      const dialog = electron.remote?.dialog ?? electron.dialog;
+      const result = await dialog.showOpenDialog({
         title: "Select Markdown File",
         filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
         properties: ["openFile"],

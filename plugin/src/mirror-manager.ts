@@ -20,6 +20,11 @@ function normalizeLineEndings(s: string): string {
   return s.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
 
+// Editors hand back "\n"; keep "\r\n" files that way when writing them out.
+function matchLineEndings(content: string, reference: string): string {
+  return reference.includes("\r\n") ? normalizeLineEndings(content).replace(/\n/g, "\r\n") : content;
+}
+
 interface MirrorEntry {
   originalPath: string;
   mirrorPath: string;
@@ -28,12 +33,14 @@ interface MirrorEntry {
   writeBackTimer: number | null;
   opened: boolean;
   finalizePromise: Promise<void> | null;
+  writing: Promise<void>;
 }
 
 export class MirrorManager {
   private plugin: ExternalMarkdownViewer;
   private byMirror = new Map<string, MirrorEntry>();
   private byOriginal = new Map<string, string>();
+  private ready: Promise<void> = Promise.resolve();
 
   constructor(plugin: ExternalMarkdownViewer) {
     this.plugin = plugin;
@@ -48,7 +55,8 @@ export class MirrorManager {
   }
 
   async onload(): Promise<void> {
-    await this.recoverOrphans();
+    this.ready = this.recoverOrphans();
+    await this.ready;
     this.plugin.registerEvent(
       this.app.vault.on("modify", (file) => {
         if (file instanceof TFile) this.onVaultModify(file);
@@ -78,6 +86,8 @@ export class MirrorManager {
   }
 
   async openExternal(originalPath: string): Promise<void> {
+    // A file opened during startup must not race the leftover-mirror cleanup.
+    await this.ready;
     // Canonicalize so the same file reached via a symlink, "..", or different
     // casing (Windows/macOS) doesn't get a second, competing mirror.
     try {
@@ -151,6 +161,7 @@ export class MirrorManager {
       writeBackTimer: null,
       opened: false,
       finalizePromise: null,
+      writing: Promise.resolve(),
     };
     this.byMirror.set(mirrorPath, entry);
     this.byOriginal.set(originalPath, mirrorPath);
@@ -185,17 +196,57 @@ export class MirrorManager {
       if (entry.finalizePromise) return;
       try {
         const content = await this.app.vault.read(file);
-        if (normalizeLineEndings(content) === normalizeLineEndings(entry.syncedContent)) return;
-        await fs.promises.writeFile(entry.originalPath, content, "utf-8");
-        // Only after the write succeeds: a failed write must leave
-        // syncedContent stale so finalize/crash-recovery still retries it.
-        // The fs.watch event from our own write is caught in
-        // onOriginalChanged by the content comparison either way.
-        entry.syncedContent = content;
+        await this.writeBack(entry, content);
       } catch (e) {
         new Notice(`Failed to save external file: ${errMsg(e)}`);
       }
     }, WRITE_BACK_DEBOUNCE_MS);
+  }
+
+  // Serialized per entry so the debounced save and the close-time flush can't
+  // interleave their reads and writes of the original.
+  private writeBack(entry: MirrorEntry, content: string): Promise<void> {
+    const run = () => this.doWriteBack(entry, content);
+    entry.writing = entry.writing.then(run, run);
+    return entry.writing;
+  }
+
+  private async doWriteBack(entry: MirrorEntry, content: string): Promise<void> {
+    const next = normalizeLineEndings(content);
+    const synced = normalizeLineEndings(entry.syncedContent);
+    if (next === synced) return;
+
+    let current: string | null = null;
+    try {
+      current = await fs.promises.readFile(entry.originalPath, "utf-8");
+    } catch (e) {
+      // A deleted original is recreated; any other read error must not be
+      // followed by a blind overwrite.
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+
+    // Someone else changed the original since the last sync: keep their
+    // version next to it before overwriting. If this fails, don't overwrite.
+    if (current !== null) {
+      const onDisk = normalizeLineEndings(current);
+      if (onDisk !== synced && onDisk !== next) {
+        const conflictPath = `${entry.originalPath}.conflict-${Date.now()}.md`;
+        await fs.promises.writeFile(conflictPath, current, "utf-8");
+        new Notice(
+          `${path.basename(entry.originalPath)} also changed on disk; that version was saved as ${path.basename(conflictPath)}`
+        );
+      }
+    }
+
+    await fs.promises.writeFile(
+      entry.originalPath,
+      matchLineEndings(content, current ?? entry.syncedContent),
+      "utf-8"
+    );
+    // Only after the write succeeds: a failed write must leave syncedContent
+    // stale so finalize/crash-recovery still retries it.
+    entry.syncedContent = content;
+    await this.persistMap();
   }
 
   private startOriginalWatch(entry: MirrorEntry): void {
@@ -222,6 +273,8 @@ export class MirrorManager {
   }
 
   private async onOriginalChanged(entry: MirrorEntry): Promise<void> {
+    // Let an in-flight save of our own finish so it isn't seen as external.
+    await entry.writing.catch(() => undefined);
     let originalContent: string;
     try {
       originalContent = await fs.promises.readFile(entry.originalPath, "utf-8");
@@ -243,6 +296,7 @@ export class MirrorManager {
       // syncedContent stale so the close-time flush doesn't write the old
       // mirror content over the newer original.
       entry.syncedContent = originalContent;
+      await this.persistMap();
       new Notice(`Reloaded external changes: ${path.basename(entry.originalPath)}`);
     } else {
       new Notice(
@@ -317,10 +371,7 @@ export class MirrorManager {
     if (file instanceof TFile) {
       try {
         const content = await this.app.vault.read(file);
-        if (normalizeLineEndings(content) !== normalizeLineEndings(entry.syncedContent)) {
-          await fs.promises.writeFile(entry.originalPath, content, "utf-8");
-          entry.syncedContent = content;
-        }
+        await this.writeBack(entry, content);
       } catch (e) {
         writeOk = false;
         new Notice(`Failed to save external file on close (keeping mirror): ${errMsg(e)}`);
@@ -409,6 +460,9 @@ export class MirrorManager {
       map = {};
     }
 
+    // Mirrors whose content is known to exist elsewhere, so they can be deleted.
+    const safe = new Set<string>();
+
     for (const [mirrorPath, raw] of Object.entries(map)) {
       try {
         // Current format: { original, hash }. Legacy format (pre-hash): a
@@ -427,7 +481,10 @@ export class MirrorManager {
 
         const mirrorContent = await this.adapter.read(mirrorPath);
         // Mirror was fully synced when we last persisted: nothing to restore.
-        if (syncedHash !== null && this.hashContent(mirrorContent) === syncedHash) continue;
+        if (syncedHash !== null && this.hashContent(mirrorContent) === syncedHash) {
+          safe.add(mirrorPath);
+          continue;
+        }
 
         let originalContent: string | null = null;
         try {
@@ -439,6 +496,7 @@ export class MirrorManager {
           originalContent !== null &&
           normalizeLineEndings(originalContent) === normalizeLineEndings(mirrorContent)
         ) {
+          safe.add(mirrorPath);
           continue;
         }
         if (
@@ -452,6 +510,7 @@ export class MirrorManager {
           const conflictPath = `${originalPath}.recovered-${Date.now()}.md`;
           try {
             await fs.promises.writeFile(conflictPath, mirrorContent, "utf-8");
+            safe.add(mirrorPath);
             new Notice(
               `${path.basename(originalPath)} changed while Obsidian was closed; unsaved edits recovered to ${path.basename(conflictPath)}`
             );
@@ -461,9 +520,14 @@ export class MirrorManager {
           continue;
         }
         try {
-          await fs.promises.writeFile(originalPath, mirrorContent, "utf-8");
+          await fs.promises.writeFile(
+            originalPath,
+            matchLineEndings(mirrorContent, originalContent ?? ""),
+            "utf-8"
+          );
+          safe.add(mirrorPath);
         } catch {
-          /* original may be gone/unwritable */
+          /* original may be gone/unwritable: the mirror is kept below */
         }
       } catch {
         /* ignore */
@@ -474,9 +538,19 @@ export class MirrorManager {
       if (await this.adapter.exists(MIRROR_DIR)) {
         const listing = await this.adapter.list(MIRROR_DIR);
         for (const f of listing.files) {
-          if (f.endsWith(".mirror-map.json")) continue;
+          const name = f.slice(f.lastIndexOf("/") + 1);
+          if (name === ".mirror-map.json" || name.startsWith("unsaved-")) continue;
           try {
-            await this.adapter.remove(f);
+            if (safe.has(f)) {
+              await this.adapter.remove(f);
+            } else {
+              // May hold the only copy of some edits (write-back failed, or
+              // the map is missing or damaged): keep it under a new name that
+              // reopening the same file won't overwrite.
+              const kept = `${MIRROR_DIR}/unsaved-${Date.now()}-${name}`;
+              await this.adapter.rename(f, kept);
+              new Notice(`Edits that may not have been saved back were kept in ${kept}`, 0);
+            }
           } catch {
             /* ignore */
           }

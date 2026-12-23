@@ -17,6 +17,8 @@ External .md  ──OS script──▶  obsidian://external-open?file=…  ─�
 4. Creates an in-vault mirror copy, opens it in Obsidian's real markdown editor
 5. Edits sync back to the original file on autosave/close
 
+If the original was changed by something else in the meantime, that version is kept next to it as `<name>.md.conflict-<time>.md`. Edits that could not be written back stay in `_external-mirror/` as `unsaved-*` files.
+
 ## Installation
 
 ### Plugin
@@ -56,8 +58,8 @@ install.bat
 
 ## Settings
 
-- **Show external badge**: Display an "EXTERNAL" badge on mirrored files
-- **Confirm before opening**: Show a confirmation dialog before opening external files
+- **Show external badge**: Display an "EXTERNAL" badge in the preview view (files opened in the real editor have no badge)
+- **Confirm before opening**: Ask before opening a file requested through an `obsidian://external-open` link, which includes double-clicked files
 - **Watched directories**: Add directories to watch for new `.md` files
 
 ## Security
@@ -85,13 +87,10 @@ npm run dev       # esbuild watch mode
 npm run lint      # eslint (quality gate, must be 0 errors)
 ```
 
-Building a bundle requires bypassing `tsc`, which currently fails on 3
-`Cannot find module 'electron'` errors (Electron is provided by Obsidian at
-runtime and marked external in esbuild, but `tsc` doesn't know that). Build
-with the bundler directly instead of `npm run build`:
+Build with:
 
 ```bash
-node esbuild.config.mjs production
+npm run build     # typecheck + production bundle
 ```
 
 This produces `plugin/main.js` (gitignored), which Obsidian loads alongside
