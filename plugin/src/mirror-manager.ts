@@ -2,7 +2,9 @@ import { Notice, TFile, MarkdownView, WorkspaceLeaf } from "obsidian";
 import type ExternalMarkdownViewer from "./main";
 import fs from "fs";
 import path from "path";
-import { createHash } from "crypto";
+import os from "os";
+import { createHash, randomBytes } from "crypto";
+import { resolveSafePath } from "./protocol-handler";
 
 const MIRROR_DIR = "_external-mirror";
 // Set on window while an unloaded instance is still writing back.
@@ -50,6 +52,30 @@ function matchLineEndings(content: string, reference: string): string {
   return reference.startsWith(BOM) && !out.startsWith(BOM) ? BOM + out : out;
 }
 
+// Kept outside the vault, so a synced or downloaded vault cannot know it.
+function deviceId(): string {
+  const key = "external-markdown-viewer-device";
+  let id = window.localStorage.getItem(key);
+  if (!id) {
+    id = randomBytes(16).toString("hex");
+    window.localStorage.setItem(key, id);
+  }
+  return id;
+}
+
+function isMirrorPath(p: string): boolean {
+  const parts = p.split(/[/\\]/);
+  return parts.length > 1 && parts[0] === MIRROR_DIR && !parts.includes("..");
+}
+
+function homeDir(): string | null {
+  try {
+    return fs.realpathSync(os.homedir());
+  } catch {
+    return null;
+  }
+}
+
 interface MirrorEntry {
   originalPath: string;
   mirrorPath: string;
@@ -69,6 +95,9 @@ export class MirrorManager {
   private byMirror = new Map<string, MirrorEntry>();
   private byOriginal = new Map<string, string>();
   private ready: Promise<void> = Promise.resolve();
+  private device = deviceId();
+  // Map records written by other devices, preserved as they are.
+  private foreign: Record<string, unknown> = {};
 
   constructor(plugin: ExternalMarkdownViewer) {
     this.plugin = plugin;
@@ -622,11 +651,12 @@ export class MirrorManager {
   private async persistMap(): Promise<void> {
     try {
       await this.ensureDir();
-      const obj: Record<string, { original: string; hash: string }> = {};
+      const obj: Record<string, unknown> = { ...this.foreign };
       for (const [mirror, entry] of this.byMirror) {
         obj[mirror] = {
           original: entry.originalPath,
           hash: this.hashContent(entry.syncedContent),
+          device: this.device,
         };
       }
       await this.adapter.write(MAP_FILE, JSON.stringify(obj));
@@ -650,19 +680,34 @@ export class MirrorManager {
     const safe = new Set<string>();
 
     for (const [mirrorPath, raw] of Object.entries(map)) {
+      // The map is vault data: it may only name files in the mirror folder.
+      if (!isMirrorPath(mirrorPath)) continue;
       try {
-        // Current format: { original, hash }. Legacy format (pre-hash): a
-        // bare original-path string, for which we don't know the last synced
-        // content — treat hash as unknown.
-        let originalPath: string | null = null;
-        let syncedHash: string | null = null;
-        if (typeof raw === "string") {
-          originalPath = raw;
-        } else if (raw && typeof raw === "object") {
-          const rec = raw as { original?: unknown; hash?: unknown };
-          if (typeof rec.original === "string") originalPath = rec.original;
-          if (typeof rec.hash === "string") syncedHash = rec.hash;
+        const rec = (raw && typeof raw === "object" ? raw : {}) as {
+          original?: unknown;
+          hash?: unknown;
+          device?: unknown;
+        };
+        const syncedHash = typeof rec.hash === "string" ? rec.hash : null;
+        if (rec.device !== this.device) {
+          if (!(await this.adapter.exists(mirrorPath))) continue;
+          const content = await this.adapter.read(mirrorPath);
+          const synced = syncedHash !== null && this.hashContent(content) === syncedHash;
+          if (typeof rec.device === "string") {
+            // Another device's mirror (synced vault): leave it and its file alone.
+            this.foreign[mirrorPath] = raw;
+            if (!synced) {
+              new Notice(`Edits from another device may not be saved to their file. They are in ${mirrorPath}`, 0);
+            }
+          } else if (synced) {
+            safe.add(mirrorPath);
+          }
+          // Unsynced with no device recorded: kept aside below.
+          continue;
         }
+        // Only ever write to a Markdown file that may be opened from a link.
+        const originalPath =
+          typeof rec.original === "string" ? resolveSafePath(rec.original, homeDir()) : null;
         if (!originalPath || !(await this.adapter.exists(mirrorPath))) continue;
 
         const mirrorContent = await this.adapter.read(mirrorPath);
@@ -672,13 +717,18 @@ export class MirrorManager {
           continue;
         }
 
-        let originalContent: string | null = null;
+        // Only a missing original may be recreated. Any other read error
+        // lands in the catch below, and the mirror is kept.
+        let originalRaw: Buffer | null = null;
         try {
-          originalContent = await fs.promises.readFile(originalPath, "utf-8");
-        } catch {
-          originalContent = null;
+          originalRaw = await fs.promises.readFile(originalPath);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
         }
+        const originalContent = originalRaw === null ? null : originalRaw.toString("utf-8");
+        const readable = originalRaw === null || decodeUtf8(originalRaw) !== null;
         if (
+          readable &&
           originalContent !== null &&
           normalizeLineEndings(originalContent) === normalizeLineEndings(mirrorContent)
         ) {
@@ -687,7 +737,7 @@ export class MirrorManager {
         }
         if (
           originalContent !== null &&
-          (syncedHash === null || this.hashContent(originalContent) !== syncedHash)
+          (!readable || syncedHash === null || this.hashContent(originalContent) !== syncedHash)
         ) {
           // Both the mirror and the original diverged since the last sync
           // (e.g. the original was edited elsewhere while Obsidian was
@@ -725,7 +775,7 @@ export class MirrorManager {
         const listing = await this.adapter.list(MIRROR_DIR);
         for (const f of listing.files) {
           const name = f.slice(f.lastIndexOf("/") + 1);
-          if (name === ".mirror-map.json" || name.startsWith("unsaved-")) continue;
+          if (name === ".mirror-map.json" || name.startsWith("unsaved-") || f in this.foreign) continue;
           try {
             if (safe.has(f)) {
               await this.adapter.remove(f);
@@ -745,7 +795,9 @@ export class MirrorManager {
     }
 
     try {
-      if (await this.adapter.exists(MAP_FILE)) {
+      if (Object.keys(this.foreign).length > 0) {
+        await this.adapter.write(MAP_FILE, JSON.stringify(this.foreign));
+      } else if (await this.adapter.exists(MAP_FILE)) {
         await this.adapter.remove(MAP_FILE);
       }
     } catch {
