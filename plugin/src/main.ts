@@ -7,11 +7,19 @@ import { MirrorManager } from "./mirror-manager";
 import fs from "fs";
 import path from "path";
 
+function realPath(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
 export default class ExternalMarkdownViewer extends Plugin {
   settings: ExternalMarkdownViewerSettings;
   fileWatcherManager: FileWatcherManager;
   mirrorManager: MirrorManager;
-  private openInProgress = false;
+  private openQueue: Promise<void> = Promise.resolve();
 
   async onload() {
     await this.loadSettings();
@@ -72,7 +80,6 @@ export default class ExternalMarkdownViewer extends Plugin {
   onunload() {
     this.fileWatcherManager?.stopAll();
     this.mirrorManager?.onunload();
-    this.app.workspace.detachLeavesOfType(VIEW_TYPE_EXTERNAL);
   }
 
   async loadSettings() {
@@ -128,8 +135,9 @@ export default class ExternalMarkdownViewer extends Plugin {
     try {
       const vaultPath = this.getVaultBasePath();
       if (!vaultPath) return false;
-      const normalizedPath = absolutePath.replace(/\\/g, "/");
-      const normalizedVault = vaultPath.replace(/\\/g, "/");
+      // Compare real paths: the vault may be reached through a symlink.
+      const normalizedPath = realPath(absolutePath).replace(/\\/g, "/");
+      const normalizedVault = realPath(vaultPath).replace(/\\/g, "/");
       const withSep = normalizedVault.endsWith("/") ? normalizedVault : normalizedVault + "/";
       return (
         normalizedPath.startsWith(withSep) ||
@@ -140,11 +148,13 @@ export default class ExternalMarkdownViewer extends Plugin {
     }
   }
 
-  async openExternalFile(filePath: string): Promise<void> {
-    if (this.openInProgress) {
-      return;
-    }
-    this.openInProgress = true;
+  // One open at a time; files opened together must all open.
+  openExternalFile(filePath: string): Promise<void> {
+    this.openQueue = this.openQueue.then(() => this.openNow(filePath));
+    return this.openQueue;
+  }
+
+  private async openNow(filePath: string): Promise<void> {
     try {
       const resolvedPath = path.resolve(filePath);
 
@@ -156,7 +166,7 @@ export default class ExternalMarkdownViewer extends Plugin {
       if (this.isPathInVault(resolvedPath)) {
         const vaultPath = this.getVaultBasePath();
         if (vaultPath) {
-          const relativePath = path.relative(vaultPath, resolvedPath).replace(/\\/g, "/");
+          const relativePath = path.relative(realPath(vaultPath), realPath(resolvedPath)).replace(/\\/g, "/");
           const file = this.app.vault.getAbstractFileByPath(relativePath);
           if (file instanceof TFile) {
             await this.app.workspace.getLeaf(false).openFile(file);
@@ -179,8 +189,6 @@ export default class ExternalMarkdownViewer extends Plugin {
     } catch (e) {
       console.error("External Markdown Viewer: Error opening file", e);
       new Notice(`Error opening file: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      this.openInProgress = false;
     }
   }
 
@@ -200,9 +208,10 @@ export default class ExternalMarkdownViewer extends Plugin {
     }
 
     try {
-      const { dialog } = await import("electron");
-      const win = (this.app as any).workspace.containerEl?.win;
-      const result = await dialog.showOpenDialog(win || undefined, {
+      // dialog is a main-process API; Obsidian's renderer reaches it via remote.
+      const electron = await import("electron");
+      const dialog = electron.remote?.dialog ?? electron.dialog;
+      const result = await dialog.showOpenDialog({
         title: "Select Markdown File",
         filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
         properties: ["openFile"],
@@ -265,6 +274,9 @@ export default class ExternalMarkdownViewer extends Plugin {
       return;
     }
     try {
+      // Include what was typed but not yet saved to the file.
+      await this.mirrorManager.flush(filePath);
+
       let content: string;
       try {
         content = await fs.promises.readFile(filePath, "utf-8");

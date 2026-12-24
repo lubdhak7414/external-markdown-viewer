@@ -32,7 +32,7 @@ const SENSITIVE_SYSTEM_PATTERNS = [
 // must be blocked. Callers MUST use the returned realpath for the subsequent
 // existence check and read, so the path that was validated is the same path
 // that gets opened (closes a check-vs-read symlink TOCTOU).
-function resolveSafePath(filePath: string, homeDir: string | null): string | null {
+export function resolveSafePath(filePath: string, homeDir: string | null): string | null {
   let resolvedPath: string;
   try {
     resolvedPath = fs.realpathSync(filePath);

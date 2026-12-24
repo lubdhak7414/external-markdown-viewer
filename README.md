@@ -15,7 +15,9 @@ External .md  ──OS script──▶  obsidian://external-open?file=…  ─�
 2. The OS companion script URL-encodes the path and opens `obsidian://external-open?file=<encoded-path>`
 3. The plugin validates the path (security checks), detects it's outside the vault
 4. Creates an in-vault mirror copy, opens it in Obsidian's real markdown editor
-5. Edits sync back to the original file on autosave/close
+5. Edits sync back to the original file on autosave, close and quit
+
+If the original was changed by something else in the meantime, that version is kept next to it as `<name>.md.conflict-<time>.md`. Edits that could not be written back stay in `_external-mirror/` as `unsaved-*` files. After a crash, unsaved edits are written back automatically only on the device that made them; in a synced vault, other devices leave them alone.
 
 ## Installation
 
@@ -56,8 +58,8 @@ install.bat
 
 ## Settings
 
-- **Show external badge**: Display an "EXTERNAL" badge on mirrored files
-- **Confirm before opening**: Show a confirmation dialog before opening external files
+- **Show external badge**: Display an "EXTERNAL" badge in the preview view (files opened in the real editor have no badge)
+- **Confirm before opening**: Ask before opening a file requested through an `obsidian://external-open` link, which includes double-clicked files
 - **Watched directories**: Add directories to watch for new `.md` files
 
 ## Security
@@ -73,6 +75,7 @@ Symlinks are resolved via `realpathSync` before validation to prevent TOCTOU att
 
 - Desktop only, no mobile support
 - Relative links/embeds in an external file resolve against the vault, not the file's real folder
+- Renaming a vault note updates `[[links]]` to it inside any open external file too, and that change is saved to the original
 - While a file is open, its mirror briefly appears in File Explorer / search / graph under `_external-mirror/` (cleaned up on close)
 - Directory watching (`fs.watch`) is top-level only and can be unreliable on network mounts or in Docker
 
@@ -85,13 +88,10 @@ npm run dev       # esbuild watch mode
 npm run lint      # eslint (quality gate, must be 0 errors)
 ```
 
-Building a bundle requires bypassing `tsc`, which currently fails on 3
-`Cannot find module 'electron'` errors (Electron is provided by Obsidian at
-runtime and marked external in esbuild, but `tsc` doesn't know that). Build
-with the bundler directly instead of `npm run build`:
+Build with:
 
 ```bash
-node esbuild.config.mjs production
+npm run build     # typecheck + production bundle
 ```
 
 This produces `plugin/main.js` (gitignored), which Obsidian loads alongside
