@@ -5,6 +5,12 @@ import path from "path";
 import { createHash } from "crypto";
 
 const MIRROR_DIR = "_external-mirror";
+// Set on window while an unloaded instance is still writing back.
+const UNLOADING = "__externalMarkdownViewerUnloading";
+// Side panes that follow the active file; they don't keep a mirror open.
+const FOLLOWER_VIEWS = new Set([
+  "outline", "backlink", "outgoing-link", "file-properties", "localgraph", "footnotes",
+]);
 const MAP_FILE = `${MIRROR_DIR}/.mirror-map.json`;
 const WRITE_BACK_DEBOUNCE_MS = 400;
 // Programs that truncate and then write are otherwise read while still empty.
@@ -77,7 +83,12 @@ export class MirrorManager {
   }
 
   async onload(): Promise<void> {
-    this.ready = this.recoverOrphans();
+    // After a disable/enable or update, the old instance may still be writing
+    // back: recovery must not touch its mirrors until it is done.
+    const previous = (window as any)[UNLOADING] as Promise<void> | undefined;
+    this.ready = Promise.resolve(previous)
+      .catch(() => {})
+      .then(() => this.recoverOrphans());
     await this.ready;
     this.plugin.registerEvent(
       this.app.vault.on("modify", (file) => {
@@ -92,12 +103,115 @@ export class MirrorManager {
     this.plugin.registerEvent(
       this.app.workspace.on("layout-change", () => this.onLayoutChange())
     );
+    this.plugin.registerEvent(
+      this.app.vault.on("delete", (file) => {
+        if (file instanceof TFile) this.onVaultDelete(file);
+      })
+    );
+    // Quit: save and write back, but keep the mirrors. Add a task only when
+    // something is pending, because Obsidian shows "Saving..." for any task.
+    this.plugin.registerEvent(
+      this.app.workspace.on("quit", (tasks) => {
+        if (this.hasUnwritten()) tasks.add(() => this.flush());
+      })
+    );
   }
 
-  async onunload(): Promise<void> {
+  onunload(): Promise<void> {
+    const done = (async () => {
+      // Obsidian autosaves 2 s after typing and never saves a deleted file.
+      await this.saveViews();
+      for (const entry of [...this.byMirror.values()]) {
+        await this.finalize(entry, true);
+      }
+    })();
+    (window as any)[UNLOADING] = done;
+    return done;
+  }
+
+  // Writes pending editor text to the mirrors and on to the originals.
+  async flush(originalPath?: string): Promise<void> {
+    await this.saveViews();
     for (const entry of [...this.byMirror.values()]) {
-      await this.finalize(entry, true);
+      if (originalPath !== undefined && entry.originalPath !== originalPath) continue;
+      const file = this.app.vault.getAbstractFileByPath(entry.mirrorPath);
+      if (!(file instanceof TFile) || entry.finalizePromise) continue;
+      try {
+        await this.writeBack(entry, file);
+      } catch (e) {
+        new Notice(`Failed to save external file: ${errMsg(e)}`);
+      }
     }
+  }
+
+  // Every open view of a mirror, whatever its type.
+  private mirrorViews(): { view: any; entry: MirrorEntry }[] {
+    const found: { view: any; entry: MirrorEntry }[] = [];
+    this.app.workspace.iterateAllLeaves((leaf: WorkspaceLeaf) => {
+      const view = leaf.view as any;
+      const entry = this.byMirror.get(view?.file?.path);
+      if (entry) found.push({ view, entry });
+    });
+    return found;
+  }
+
+  private async saveViews(): Promise<void> {
+    for (const { view } of this.mirrorViews()) {
+      try {
+        await view.save?.();
+      } catch (e) {
+        new Notice(`Failed to save external file: ${errMsg(e)}`);
+      }
+    }
+  }
+
+  private unsavedText(view: any, entry: MirrorEntry): string | null {
+    const data: unknown = view.getViewData?.();
+    return typeof data === "string" &&
+      normalizeLineEndings(data) !== normalizeLineEndings(entry.syncedContent)
+      ? data
+      : null;
+  }
+
+  private hasUnwritten(): boolean {
+    return (
+      [...this.byMirror.values()].some((e) => e.writeBackTimer !== null) ||
+      this.mirrorViews().some(({ view, entry }) => this.unsavedText(view, entry) !== null)
+    );
+  }
+
+  // Someone else removed the mirror (sync, another device, the user).
+  private onVaultDelete(file: TFile): void {
+    const entry = this.byMirror.get(file.path);
+    if (!entry || entry.finalizePromise) return;
+    const text = this.mirrorViews()
+      .filter((v) => v.entry === entry)
+      .map((v) => this.unsavedText(v.view, entry))
+      .find((t) => t !== null);
+    this.stopEntry(entry);
+    this.byMirror.delete(entry.mirrorPath);
+    this.byOriginal.delete(entry.originalPath);
+    const name = path.basename(entry.originalPath);
+    const kept = `${MIRROR_DIR}/unsaved-${Date.now()}-${file.name}`;
+    void (async () => {
+      let saved = false;
+      if (typeof text === "string") {
+        try {
+          await this.ensureDir();
+          await this.adapter.write(kept, text);
+          saved = true;
+        } catch {
+          /* reported below */
+        }
+      }
+      new Notice(
+        saved
+          ? `The editing copy of ${name} was removed. Unsaved text was kept in ${kept}`
+          : `The editing copy of ${name} was removed. Check that your last edits reached the file.`,
+        0
+      );
+      await this.persistMap();
+    })();
   }
 
   getOriginalForActiveFile(): string | null {
@@ -383,10 +497,12 @@ export class MirrorManager {
 
   private onLayoutChange(): void {
     const open = new Set<string>();
-    this.app.workspace.getLeavesOfType("markdown").forEach((leaf: WorkspaceLeaf) => {
-      const view = leaf.view;
-      if (view instanceof MarkdownView && view.file) {
-        open.add(view.file.path);
+    this.app.workspace.iterateAllLeaves((leaf: WorkspaceLeaf) => {
+      // getViewState() also covers other view types and tabs not yet loaded.
+      const viewState = leaf.getViewState();
+      const file = viewState.state?.file;
+      if (typeof file === "string" && !FOLLOWER_VIEWS.has(viewState.type)) {
+        open.add(file);
       }
     });
     for (const entry of [...this.byMirror.values()]) {
