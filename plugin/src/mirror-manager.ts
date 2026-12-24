@@ -85,6 +85,8 @@ interface MirrorEntry {
   reloadTimer: number | null;
   // Bytes of the original already copied to a conflict file.
   keptRaw: Buffer | null;
+  // What this plugin last wrote to the original.
+  lastWritten: string | null;
   opened: boolean;
   finalizePromise: Promise<void> | null;
   writing: Promise<void>;
@@ -250,14 +252,14 @@ export class MirrorManager {
     return entry ? entry.originalPath : null;
   }
 
-  // True if the file on disk holds what this plugin last synced to it.
+  // True if the file on disk holds what this plugin itself last wrote.
   async isOwnContent(filePath: string): Promise<boolean> {
     try {
       const real = await fs.promises.realpath(filePath);
       const entry = this.byMirror.get(this.byOriginal.get(real) ?? "");
-      if (!entry) return false;
+      if (!entry || entry.lastWritten === null) return false;
       const content = await fs.promises.readFile(real, "utf-8");
-      return normalizeLineEndings(content) === normalizeLineEndings(entry.syncedContent);
+      return content === entry.lastWritten;
     } catch {
       return false;
     }
@@ -340,6 +342,7 @@ export class MirrorManager {
       writeBackTimer: null,
       reloadTimer: null,
       keptRaw: null,
+      lastWritten: null,
       opened: false,
       finalizePromise: null,
       writing: Promise.resolve(),
@@ -431,11 +434,9 @@ export class MirrorManager {
       }
     }
 
-    await fs.promises.writeFile(
-      entry.originalPath,
-      matchLineEndings(content, current ?? entry.syncedContent),
-      "utf-8"
-    );
+    const output = matchLineEndings(content, current ?? entry.syncedContent);
+    entry.lastWritten = output;
+    await fs.promises.writeFile(entry.originalPath, output, "utf-8");
     // Only after the write succeeds: a failed write must leave syncedContent
     // stale so finalize/crash-recovery still retries it.
     entry.syncedContent = content;

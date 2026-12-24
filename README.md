@@ -15,9 +15,9 @@ External .md  ──OS script──▶  obsidian://external-open?file=…  ─�
 2. The OS companion script URL-encodes the path and opens `obsidian://external-open?file=<encoded-path>`
 3. The plugin validates the path (security checks), detects it's outside the vault
 4. Creates an in-vault mirror copy, opens it in Obsidian's real markdown editor
-5. Edits sync back to the original file on autosave/close
+5. Edits sync back to the original file on autosave, close and quit
 
-If the original was changed by something else in the meantime, that version is kept next to it as `<name>.md.conflict-<time>.md`. Edits that could not be written back stay in `_external-mirror/` as `unsaved-*` files.
+If the original was changed by something else in the meantime, that version is kept next to it as `<name>.md.conflict-<time>.md`. Edits that could not be written back stay in `_external-mirror/` as `unsaved-*` files. After a crash, unsaved edits are written back automatically only on the device that made them; in a synced vault, other devices leave them alone.
 
 ## Installation
 
@@ -75,6 +75,7 @@ Symlinks are resolved via `realpathSync` before validation to prevent TOCTOU att
 
 - Desktop only, no mobile support
 - Relative links/embeds in an external file resolve against the vault, not the file's real folder
+- Renaming a vault note updates `[[links]]` to it inside any open external file too, and that change is saved to the original
 - While a file is open, its mirror briefly appears in File Explorer / search / graph under `_external-mirror/` (cleaned up on close)
 - Directory watching (`fs.watch`) is top-level only and can be unreliable on network mounts or in Docker
 
