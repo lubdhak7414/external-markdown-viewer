@@ -11,7 +11,7 @@ export default class ExternalMarkdownViewer extends Plugin {
   settings: ExternalMarkdownViewerSettings;
   fileWatcherManager: FileWatcherManager;
   mirrorManager: MirrorManager;
-  private openInProgress = false;
+  private openQueue: Promise<void> = Promise.resolve();
 
   async onload() {
     await this.loadSettings();
@@ -139,11 +139,13 @@ export default class ExternalMarkdownViewer extends Plugin {
     }
   }
 
-  async openExternalFile(filePath: string): Promise<void> {
-    if (this.openInProgress) {
-      return;
-    }
-    this.openInProgress = true;
+  // One open at a time; files opened together must all open.
+  openExternalFile(filePath: string): Promise<void> {
+    this.openQueue = this.openQueue.then(() => this.openNow(filePath));
+    return this.openQueue;
+  }
+
+  private async openNow(filePath: string): Promise<void> {
     try {
       const resolvedPath = path.resolve(filePath);
 
@@ -178,8 +180,6 @@ export default class ExternalMarkdownViewer extends Plugin {
     } catch (e) {
       console.error("External Markdown Viewer: Error opening file", e);
       new Notice(`Error opening file: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      this.openInProgress = false;
     }
   }
 
