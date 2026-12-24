@@ -15,14 +15,20 @@ function errMsg(e: unknown): string {
 // vault.read() always normalizes line endings to "\n"; a raw fs read of the
 // original file preserves whatever the file actually uses (e.g. "\r\n" on
 // Windows-authored files). Comparisons between the two must normalize both
-// sides first, or every external edit looks like a conflict.
+// sides first, or every external edit looks like a conflict. vault.read() also
+// drops a leading byte-order mark, so that is ignored too.
+const BOM = "\uFEFF";
+
 function normalizeLineEndings(s: string): string {
-  return s.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  return s.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
 
-// Editors hand back "\n"; keep "\r\n" files that way when writing them out.
+// Editors hand back "\n" and no byte-order mark; restore what the file had.
+// A file with mixed line endings is written as the editor gives it.
 function matchLineEndings(content: string, reference: string): string {
-  return reference.includes("\r\n") ? normalizeLineEndings(content).replace(/\n/g, "\r\n") : content;
+  const allCrlf = reference.includes("\r\n") && !/(^|[^\r])\n/.test(reference);
+  const out = allCrlf ? normalizeLineEndings(content).replace(/\n/g, "\r\n") : content;
+  return reference.startsWith(BOM) && !out.startsWith(BOM) ? BOM + out : out;
 }
 
 interface MirrorEntry {
