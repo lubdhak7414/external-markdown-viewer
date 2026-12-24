@@ -250,6 +250,19 @@ export class MirrorManager {
     return entry ? entry.originalPath : null;
   }
 
+  // True if the file on disk holds what this plugin last synced to it.
+  async isOwnContent(filePath: string): Promise<boolean> {
+    try {
+      const real = await fs.promises.realpath(filePath);
+      const entry = this.byMirror.get(this.byOriginal.get(real) ?? "");
+      if (!entry) return false;
+      const content = await fs.promises.readFile(real, "utf-8");
+      return normalizeLineEndings(content) === normalizeLineEndings(entry.syncedContent);
+    } catch {
+      return false;
+    }
+  }
+
   async openExternal(originalPath: string): Promise<void> {
     // A file opened during startup must not race the leftover-mirror cleanup.
     await this.ready;

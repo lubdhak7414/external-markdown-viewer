@@ -91,8 +91,10 @@ export class FileWatcherManager {
             if (this.debounceTimers.has(key)) {
               clearTimeout(this.debounceTimers.get(key)!);
             }
-            this.debounceTimers.set(key, setTimeout(() => {
+            this.debounceTimers.set(key, setTimeout(async () => {
               this.debounceTimers.delete(key);
+              // Saving an open file from Obsidian is not an external change.
+              if (await this.plugin.mirrorManager?.isOwnContent(fullPath)) return;
               new Notice(`File changed externally: ${fullPath}`);
               this.refreshViewForFile(fullPath);
             }, 200));

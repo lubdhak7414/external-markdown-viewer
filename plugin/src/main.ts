@@ -7,6 +7,14 @@ import { MirrorManager } from "./mirror-manager";
 import fs from "fs";
 import path from "path";
 
+function realPath(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
 export default class ExternalMarkdownViewer extends Plugin {
   settings: ExternalMarkdownViewerSettings;
   fileWatcherManager: FileWatcherManager;
@@ -127,8 +135,9 @@ export default class ExternalMarkdownViewer extends Plugin {
     try {
       const vaultPath = this.getVaultBasePath();
       if (!vaultPath) return false;
-      const normalizedPath = absolutePath.replace(/\\/g, "/");
-      const normalizedVault = vaultPath.replace(/\\/g, "/");
+      // Compare real paths: the vault may be reached through a symlink.
+      const normalizedPath = realPath(absolutePath).replace(/\\/g, "/");
+      const normalizedVault = realPath(vaultPath).replace(/\\/g, "/");
       const withSep = normalizedVault.endsWith("/") ? normalizedVault : normalizedVault + "/";
       return (
         normalizedPath.startsWith(withSep) ||
@@ -157,7 +166,7 @@ export default class ExternalMarkdownViewer extends Plugin {
       if (this.isPathInVault(resolvedPath)) {
         const vaultPath = this.getVaultBasePath();
         if (vaultPath) {
-          const relativePath = path.relative(vaultPath, resolvedPath).replace(/\\/g, "/");
+          const relativePath = path.relative(realPath(vaultPath), realPath(resolvedPath)).replace(/\\/g, "/");
           const file = this.app.vault.getAbstractFileByPath(relativePath);
           if (file instanceof TFile) {
             await this.app.workspace.getLeaf(false).openFile(file);
@@ -265,6 +274,9 @@ export default class ExternalMarkdownViewer extends Plugin {
       return;
     }
     try {
+      // Include what was typed but not yet saved to the file.
+      await this.mirrorManager.flush(filePath);
+
       let content: string;
       try {
         content = await fs.promises.readFile(filePath, "utf-8");
