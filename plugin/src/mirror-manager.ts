@@ -152,10 +152,14 @@ export class MirrorManager {
 
     let file = this.app.vault.getAbstractFileByPath(mirrorPath);
     if (file instanceof TFile) {
-      // Pre-existing mirror file (e.g. left over from a prior session): sync
-      // it to the current on-disk content.
-      await this.app.vault.modify(file, content);
-    } else {
+      // A leftover nobody tracks: if it differs, it may be the only copy of
+      // some edits, so move it aside instead of overwriting it.
+      if (normalizeLineEndings(await this.app.vault.read(file)) !== normalizeLineEndings(content)) {
+        await this.keepAside(mirrorPath);
+        file = this.app.vault.getAbstractFileByPath(mirrorPath);
+      }
+    }
+    if (!(file instanceof TFile)) {
       try {
         file = await this.app.vault.create(mirrorPath, content);
       } catch {
@@ -441,15 +445,22 @@ export class MirrorManager {
     const ext = path.extname(base).toLowerCase();
     const stem = ext ? base.slice(0, -ext.length) : base;
     const safeStem = stem.replace(/[^A-Za-z0-9 ._-]/g, "_").slice(0, 60) || "file";
-    return `${MIRROR_DIR}/${this.hash(norm)}-${safeStem}.md`;
+    const hash = createHash("sha256").update(norm).digest("hex").slice(0, 16);
+    let mirrorPath = `${MIRROR_DIR}/${hash}-${safeStem}.md`;
+    // Never share a mirror with another original.
+    for (let i = 1; this.byMirror.has(mirrorPath); i++) {
+      mirrorPath = `${MIRROR_DIR}/${hash}-${safeStem}-${i}.md`;
+    }
+    return mirrorPath;
   }
 
-  private hash(s: string): string {
-    let h = 5381;
-    for (let i = 0; i < s.length; i++) {
-      h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
-    }
-    return h.toString(36);
+  private async keepAside(mirrorPath: string): Promise<void> {
+    const name = mirrorPath.slice(mirrorPath.lastIndexOf("/") + 1);
+    const kept = `${MIRROR_DIR}/unsaved-${Date.now()}-${name}`;
+    const file = this.app.vault.getAbstractFileByPath(mirrorPath);
+    if (file instanceof TFile) await this.app.vault.rename(file, kept);
+    else await this.adapter.rename(mirrorPath, kept);
+    new Notice(`Edits that may not have been saved back were kept in ${kept}`, 0);
   }
 
   // Line-ending-insensitive content fingerprint, persisted in the mirror map
@@ -582,9 +593,7 @@ export class MirrorManager {
               // May hold the only copy of some edits (write-back failed, or
               // the map is missing or damaged): keep it under a new name that
               // reopening the same file won't overwrite.
-              const kept = `${MIRROR_DIR}/unsaved-${Date.now()}-${name}`;
-              await this.adapter.rename(f, kept);
-              new Notice(`Edits that may not have been saved back were kept in ${kept}`, 0);
+              await this.keepAside(f);
             }
           } catch {
             /* ignore */
