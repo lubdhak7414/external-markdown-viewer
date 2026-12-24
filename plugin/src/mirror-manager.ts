@@ -7,6 +7,19 @@ import { createHash } from "crypto";
 const MIRROR_DIR = "_external-mirror";
 const MAP_FILE = `${MIRROR_DIR}/.mirror-map.json`;
 const WRITE_BACK_DEBOUNCE_MS = 400;
+// Programs that truncate and then write are otherwise read while still empty.
+const RELOAD_DEBOUNCE_MS = 150;
+const EMPTY_REREAD_MS = 500;
+
+// null if the bytes are not UTF-8: saving would replace what failed to decode.
+function decodeUtf8(raw: Buffer): string | null {
+  const text = raw.toString("utf-8");
+  return Buffer.from(text, "utf-8").equals(raw) ? text : null;
+}
+
+async function readUtf8Strict(file: string): Promise<string | null> {
+  return decodeUtf8(await fs.promises.readFile(file));
+}
 
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -37,6 +50,9 @@ interface MirrorEntry {
   syncedContent: string;
   originalDirWatcher: fs.FSWatcher | null;
   writeBackTimer: number | null;
+  reloadTimer: number | null;
+  // Bytes of the original already copied to a conflict file.
+  keptRaw: Buffer | null;
   opened: boolean;
   finalizePromise: Promise<void> | null;
   writing: Promise<void>;
@@ -115,33 +131,19 @@ export class MirrorManager {
         return;
       }
       const staleEntry = this.byMirror.get(existingMirror);
-      if (staleEntry) {
-        if (staleEntry.writeBackTimer !== null) {
-          window.clearTimeout(staleEntry.writeBackTimer);
-          staleEntry.writeBackTimer = null;
-        }
-        if (staleEntry.originalDirWatcher) {
-          try {
-            staleEntry.originalDirWatcher.close();
-          } catch {
-            /* ignore */
-          }
-          staleEntry.originalDirWatcher = null;
-        }
-      }
+      if (staleEntry) this.stopEntry(staleEntry);
       this.byOriginal.delete(originalPath);
       this.byMirror.delete(existingMirror);
     }
 
     let content: string;
     try {
-      const raw = await fs.promises.readFile(originalPath);
-      content = raw.toString("utf-8");
-      if (!Buffer.from(content, "utf-8").equals(raw)) {
-        // Saving would replace every character that failed to decode.
+      const text = await readUtf8Strict(originalPath);
+      if (text === null) {
         new Notice(`Not opened, because it is not UTF-8 text: ${path.basename(originalPath)}`);
         return;
       }
+      content = text;
     } catch (e) {
       new Notice(`Failed to read external file: ${errMsg(e)}`);
       return;
@@ -180,6 +182,8 @@ export class MirrorManager {
       syncedContent: content,
       originalDirWatcher: null,
       writeBackTimer: null,
+      reloadTimer: null,
+      keptRaw: null,
       opened: false,
       finalizePromise: null,
       writing: Promise.resolve(),
@@ -255,14 +259,16 @@ export class MirrorManager {
 
     // Someone else changed the original since the last sync: keep their
     // version next to it before overwriting. If this fails, don't overwrite.
-    if (raw !== null && current !== null) {
+    // A file that is no longer UTF-8 always counts as changed.
+    if (raw !== null && current !== null && !entry.keptRaw?.equals(raw)) {
       const onDisk = normalizeLineEndings(current);
-      if (onDisk !== synced && onDisk !== next) {
+      if (decodeUtf8(raw) === null || (onDisk !== synced && onDisk !== next)) {
         const conflictPath = `${entry.originalPath}.conflict-${Date.now()}.md`;
         await fs.promises.writeFile(conflictPath, raw);
         // Their version is safe now. If the write below fails, the retries
         // must not save another copy of it each time.
         entry.syncedContent = current;
+        entry.keptRaw = raw;
         new Notice(
           `${path.basename(entry.originalPath)} also changed on disk; that version was saved as ${path.basename(conflictPath)}`
         );
@@ -277,6 +283,7 @@ export class MirrorManager {
     // Only after the write succeeds: a failed write must leave syncedContent
     // stale so finalize/crash-recovery still retries it.
     entry.syncedContent = content;
+    entry.keptRaw = null;
     await this.persistMap();
   }
 
@@ -287,9 +294,7 @@ export class MirrorManager {
       const watcher = fs.watch(dir, (_event, filename) => {
         try {
           if (!filename || path.basename(filename) !== base) return;
-          this.onOriginalChanged(entry).catch((e) =>
-            console.error("External Markdown Viewer: mirror reload error", errMsg(e))
-          );
+          this.onOriginalChanged(entry);
         } catch (e) {
           console.error("External Markdown Viewer: mirror watch error", errMsg(e));
         }
@@ -303,15 +308,32 @@ export class MirrorManager {
     }
   }
 
-  private onOriginalChanged(entry: MirrorEntry): Promise<void> {
-    return this.enqueue(entry, () => this.reloadOriginal(entry));
+  private onOriginalChanged(entry: MirrorEntry): void {
+    if (entry.reloadTimer !== null) window.clearTimeout(entry.reloadTimer);
+    entry.reloadTimer = window.setTimeout(() => {
+      entry.reloadTimer = null;
+      this.enqueue(entry, () => this.reloadOriginal(entry)).catch((e) =>
+        console.error("External Markdown Viewer: mirror reload error", errMsg(e))
+      );
+    }, RELOAD_DEBOUNCE_MS);
   }
 
   private async reloadOriginal(entry: MirrorEntry): Promise<void> {
-    let originalContent: string;
+    let originalContent: string | null;
     try {
-      originalContent = await fs.promises.readFile(entry.originalPath, "utf-8");
+      originalContent = await readUtf8Strict(entry.originalPath);
+      if (originalContent === "" && entry.syncedContent !== "") {
+        // Possibly a writer that paused right after truncating: look again.
+        await new Promise((r) => window.setTimeout(r, EMPTY_REREAD_MS));
+        originalContent = await readUtf8Strict(entry.originalPath);
+      }
     } catch {
+      return;
+    }
+    if (originalContent === null) {
+      new Notice(
+        `Not reloaded, because it is no longer UTF-8 text: ${path.basename(entry.originalPath)}. Editing here keeps a copy of it first.`
+      );
       return;
     }
     if (normalizeLineEndings(originalContent) === normalizeLineEndings(entry.syncedContent)) return;
@@ -386,18 +408,7 @@ export class MirrorManager {
   }
 
   private async doFinalize(entry: MirrorEntry, deleteMirror: boolean): Promise<void> {
-    if (entry.writeBackTimer !== null) {
-      window.clearTimeout(entry.writeBackTimer);
-      entry.writeBackTimer = null;
-    }
-    if (entry.originalDirWatcher) {
-      try {
-        entry.originalDirWatcher.close();
-      } catch {
-        /* ignore */
-      }
-      entry.originalDirWatcher = null;
-    }
+    this.stopEntry(entry);
 
     const file = this.app.vault.getAbstractFileByPath(entry.mirrorPath);
     let writeOk = true;
@@ -437,6 +448,19 @@ export class MirrorManager {
       }
     }
     await this.persistMap();
+  }
+
+  private stopEntry(entry: MirrorEntry): void {
+    if (entry.writeBackTimer !== null) window.clearTimeout(entry.writeBackTimer);
+    if (entry.reloadTimer !== null) window.clearTimeout(entry.reloadTimer);
+    entry.writeBackTimer = null;
+    entry.reloadTimer = null;
+    try {
+      entry.originalDirWatcher?.close();
+    } catch {
+      /* ignore */
+    }
+    entry.originalDirWatcher = null;
   }
 
   private computeMirrorPath(originalPath: string): string {
